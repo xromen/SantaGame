@@ -1,0 +1,10 @@
+.git
+.env
+.env.*
+node_modules
+dist
+e2e
+playwright.config.*
+playwright-report
+test-results
+*.tsbuildinfo

@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+node_modules/
+dist/
+api/data/
+uploads/
+*.log
+*.tsbuildinfo
+api/server.exe
+.idea/

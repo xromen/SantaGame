@@ -1,0 +1,160 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  api:
+    name: Go format, vet, and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: api/go.mod
+          cache-dependency-path: api/go.sum
+
+      - name: Check Go formatting
+        working-directory: api
+        run: |
+          unformatted="$(find . -type f -name '*.go' -not -path './vendor/*' -print0 | xargs -0 -r gofmt -l)"
+          if [ -n "$unformatted" ]; then
+            printf 'Go files need gofmt:\n%s\n' "$unformatted"
+            exit 1
+          fi
+
+      - name: Run go vet
+        working-directory: api
+        run: go vet ./...
+
+      - name: Build API
+        working-directory: api
+        run: go build -trimpath ./...
+
+  web:
+    name: React typecheck and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.23.0
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Typecheck React application
+        working-directory: web
+        run: npm run typecheck
+
+      - name: Build React application
+        working-directory: web
+        run: npm run build
+
+  api-tests:
+    name: Go unit and PostgreSQL integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18.7-alpine3.24
+        env:
+          POSTGRES_DB: santagame_test
+          POSTGRES_USER: santa
+          POSTGRES_PASSWORD: santa-test-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U santa -d santagame_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: api/go.mod
+          cache-dependency-path: api/go.sum
+
+      - name: Run Go tests
+        working-directory: api
+        env:
+          SANTAGAME_TEST_DATABASE_URL: postgres://santa:santa-test-only@localhost:5432/santagame_test?sslmode=disable
+        run: go test ./...
+
+  ui-e2e:
+    name: Playwright mock API end-to-end tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.23.0
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Install Chromium and system dependencies
+        working-directory: web
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright mock API suite
+        working-directory: web
+        run: npm run test:e2e
+
+  deploy:
+    name: Deploy to production server
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [api, web, api-tests, ui-e2e]
+    runs-on: self-hosted
+    timeout-minutes: 30
+    concurrency:
+      group: santagame-production
+      cancel-in-progress: false
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Validate production credentials
+        shell: bash
+        run: |
+          env_file=/opt/santagame/.env
+          test -s "$env_file" || { echo 'Production environment file is missing or empty.' >&2; exit 1; }
+          grep -q '^POSTGRES_PASSWORD=.' "$env_file" || { echo 'POSTGRES_PASSWORD must be set in the production environment file.' >&2; exit 1; }
+          grep -q '^DATABASE_URL=.' "$env_file" || { echo 'DATABASE_URL must be set in the production environment file.' >&2; exit 1; }
+          if grep -Fxq 'POSTGRES_PASSWORD=santa-local-only' "$env_file" || grep -Fxq 'DATABASE_URL=postgres://santa:santa-local-only@db:5432/santa?sslmode=disable' "$env_file"; then
+            echo 'Production environment file contains local-only database credentials.' >&2
+            exit 1
+          fi
+
+      - name: Validate production configuration
+        run: docker compose --project-name santagame --env-file /opt/santagame/.env -f compose.yaml -f compose.production.yaml config --quiet
+
+      - name: Build and deploy
+        run: docker compose --project-name santagame --env-file /opt/santagame/.env -f compose.yaml -f compose.production.yaml up --detach --build --remove-orphans --wait

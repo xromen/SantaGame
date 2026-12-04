@@ -1,0 +1,558 @@
+import { expect, test, type Page } from '@playwright/test';
+
+type MockUser = {
+  id: string;
+  email: string;
+  emailVerified: boolean;
+  hasPassword: boolean;
+  firstName: string | null;
+  lastName: string | null;
+  gender: 'male' | 'female' | 'unspecified' | null;
+  birthDate: string | null;
+  avatarUrl: string;
+  profileComplete: boolean;
+};
+
+type MockGame = { id: string; name: string; state: 'preparing' | 'drawn' };
+type Pair = { participantAId: string; participantBId: string };
+type ApiCall = { path: string; method: string; body?: Record<string, unknown>; multipart: boolean; headers: Record<string, string> };
+type Reply = { status?: number; body?: unknown };
+
+const user: MockUser = {
+  id: 'user-1', email: 'anya@example.com', emailVerified: false, hasPassword: true,
+  firstName: 'Аня', lastName: 'Снегова', gender: 'female', birthDate: '1994-02-10',
+  avatarUrl: '/avatars/female-01.png', profileComplete: true,
+};
+
+const game: MockGame = { id: 'game-1', name: 'Игра друзей', state: 'preparing' };
+
+const participants = [
+  { id: 'member-a', firstName: 'Аня', lastName: 'Снегова', avatarUrl: '/avatars/female-01.png', ready: true },
+  { id: 'member-b', firstName: 'Миша', lastName: 'Снегов', avatarUrl: '/avatars/male-01.png', ready: true },
+  { id: 'member-c', firstName: 'Лиза', lastName: 'Морозова', avatarUrl: '/avatars/female-02.png', ready: true },
+];
+
+type MockState = {
+  user?: MockUser | null;
+  isCreator?: boolean;
+  game?: MockGame;
+  games?: MockGame[];
+  participants?: typeof participants;
+  exclusions?: Pair[];
+  wishlist?: { wants: string; avoids: string; confirmed: boolean };
+  assignment?: unknown;
+  drawImpossible?: boolean;
+  inviteActive?: boolean;
+  photoUploadFailures?: number;
+};
+
+async function installApi(page: Page, initial: MockState = {}) {
+  const state = {
+    user: initial.user ?? null,
+    isCreator: initial.isCreator ?? false,
+    game: initial.game ?? { ...game },
+    games: initial.games ?? [],
+    participants: initial.participants ?? participants,
+    exclusions: initial.exclusions ?? [] as Pair[],
+    wishlist: initial.wishlist ?? { wants: '', avoids: '', confirmed: Boolean(initial.user) },
+    assignment: initial.assignment ?? {
+      recipient: { id: 'member-b', firstName: 'Миша', lastName: 'Снегов', avatarUrl: '/avatars/male-01.png' },
+      wishlist: { wants: 'Настольная игра', avoids: 'Сладости' },
+    },
+    drawImpossible: initial.drawImpossible ?? false,
+    inviteActive: initial.inviteActive ?? false,
+    photoUploadFailures: initial.photoUploadFailures ?? 0,
+  };
+  const calls: ApiCall[] = [];
+
+  await page.route('**/api/**', async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    const method = request.method();
+    const contentType = request.headers()['content-type'] || '';
+    let body: Record<string, unknown> | undefined;
+    if (contentType.includes('application/json') && request.postData()) {
+      body = JSON.parse(request.postData()!) as Record<string, unknown>;
+    }
+    const multipart = contentType.includes('multipart/form-data');
+    calls.push({ path, method, body, multipart, headers: request.headers() });
+
+    const reply = (status: number, payload?: unknown): Reply => ({ status, body: payload });
+    const gameDetails = () => ({
+      game: { ...state.game },
+      memberCount: state.participants.length,
+      myReady: state.wishlist.confirmed && state.user?.profileComplete === true,
+      myWishlistConfirmed: state.wishlist.confirmed,
+      isCreator: state.isCreator,
+      hasActiveInvite: state.inviteActive,
+    });
+    let response: Reply = reply(404, { error: { code: 'not_found', message: 'Not found' } });
+
+    if (method === 'GET' && path === '/api/auth/session') {
+      response = reply(200, state.user ? { user: state.user, csrfToken: 'csrf-test-token' } : { user: null });
+    } else if ((method === 'POST' && (path === '/api/auth/register' || path === '/api/auth/login'))) {
+      const avatarId = String(body?.avatarId || (body?.gender === 'female' ? 'female-01' : 'male-01'));
+      state.user = { ...user, email: String(body?.email || user.email), avatarUrl: `/avatars/${avatarId}.png` };
+      response = reply(path.endsWith('/register') ? 201 : 200, { user: state.user, csrfToken: 'csrf-test-token' });
+    } else if (method === 'POST' && path === '/api/auth/logout') {
+      state.user = null;
+      response = reply(204);
+    } else if (method === 'POST' && path === '/api/auth/password/reset-requests') {
+      response = reply(202, { message: 'Если аккаунт существует, письмо отправлено.' });
+    } else if (method === 'POST' && path === '/api/auth/password/resets') {
+      response = reply(204);
+    } else if (method === 'POST' && path === '/api/auth/password') {
+      if (state.user) state.user = { ...state.user, hasPassword: true };
+      response = reply(204);
+    } else if (method === 'GET' && path === '/api/games') {
+      response = reply(200, { games: state.games.map((item) => ({ ...item, memberCount: state.participants.length, myReady: state.wishlist.confirmed && state.user?.profileComplete === true, isCreator: state.isCreator })) });
+    } else if (method === 'POST' && path === '/api/games') {
+      state.game = { ...game, name: String(body?.name || game.name) };
+      state.isCreator = true;
+      state.wishlist = { wants: '', avoids: '', confirmed: false };
+      response = reply(201, { game: state.game });
+    } else if (method === 'GET' && /^\/api\/games\/[^/]+$/.test(path)) {
+      response = reply(200, gameDetails());
+    } else if (method === 'GET' && path === `/api/games/${state.game.id}/participants`) {
+      response = reply(200, { participants: state.participants });
+    } else if (method === 'GET' && path === `/api/games/${state.game.id}/exclusions`) {
+      response = reply(200, { pairs: state.exclusions });
+    } else if (method === 'PUT' && path === `/api/games/${state.game.id}/exclusions`) {
+      state.exclusions = Array.isArray(body?.pairs) ? body.pairs as Pair[] : [];
+      response = reply(204);
+    } else if (method === 'POST' && path === `/api/games/${state.game.id}/invites`) {
+      state.inviteActive = true;
+      response = reply(201, { inviteId: 'invite-1', url: 'http://127.0.0.1:5173/invite/invite-secret' });
+    } else if (method === 'DELETE' && path === `/api/games/${state.game.id}/invites/active`) {
+      state.inviteActive = false;
+      response = reply(204);
+    } else if (method === 'GET' && /^\/api\/invites\/[^/]+$/.test(path)) {
+      response = reply(200, { game: { id: state.game.id, name: state.game.name }, status: 'active' });
+    } else if (method === 'POST' && /^\/api\/invites\/[^/]+\/accept$/.test(path)) {
+      state.wishlist = { wants: '', avoids: '', confirmed: false };
+      response = reply(200, { game: state.game });
+    } else if (method === 'GET' && path === `/api/games/${state.game.id}/wishlist/me`) {
+      response = reply(200, state.wishlist);
+    } else if (method === 'PUT' && path === `/api/games/${state.game.id}/wishlist/me`) {
+      state.wishlist = {
+        wants: String(body?.wants || ''),
+        avoids: String(body?.avoids || ''),
+        confirmed: body?.confirmed === true,
+      };
+      response = reply(200, state.wishlist);
+    } else if (method === 'POST' && path === `/api/games/${state.game.id}/draw`) {
+      if (state.drawImpossible) {
+        response = reply(409, { error: { code: 'draw_impossible', message: 'No full assignment' } });
+      } else {
+        state.game = { ...state.game, state: 'drawn' };
+        response = reply(200, { game: state.game });
+      }
+    } else if (method === 'GET' && path === `/api/games/${state.game.id}/assignment/me`) {
+      response = reply(200, state.assignment);
+    } else if (method === 'GET' && path === '/api/profile') {
+      response = reply(200, { user: state.user || user });
+    } else if (method === 'PATCH' && path === '/api/profile') {
+      if (state.user) {
+        state.user = {
+          ...state.user,
+          firstName: String(body?.firstName || ''),
+          lastName: String(body?.lastName || ''),
+          gender: (body?.gender || 'unspecified') as MockUser['gender'],
+          birthDate: String(body?.birthDate || ''),
+          profileComplete: true,
+        };
+      }
+      response = reply(200, { user: state.user });
+    } else if (method === 'PUT' && path === '/api/profile/avatar/preset') {
+      if (state.user) state.user = { ...state.user, avatarUrl: `/avatars/${String(body?.avatarId)}.png` };
+      response = reply(200, { user: state.user });
+    } else if (method === 'POST' && path === '/api/profile/avatar') {
+      if (state.photoUploadFailures > 0) {
+        state.photoUploadFailures -= 1;
+        response = reply(500, { error: { code: 'internal_error', message: 'Не удалось сохранить фото' } });
+      } else {
+        if (state.user) state.user = { ...state.user, avatarUrl: '/api/avatars/upload-1' };
+        response = reply(201, { user: state.user });
+      }
+    }
+
+    if (response.status === 204) {
+      await route.fulfill({ status: 204 });
+    } else {
+      await route.fulfill({
+        status: response.status || 200,
+        contentType: 'application/json',
+        body: JSON.stringify(response.body),
+      });
+    }
+  });
+
+  return { state, calls };
+}
+
+test('регистрация создаёт аккаунт и открывает список игр', async ({ page }) => {
+  const { calls } = await installApi(page);
+  await page.goto('/register');
+
+  await page.getByLabel('Имя').fill('Аня');
+  await page.getByLabel('Фамилия').fill('Снегова');
+  await page.getByLabel('Пол').selectOption('female');
+  await page.getByLabel('Дата рождения').fill('1994-02-10');
+  await page.getByLabel('Электронная почта').fill('anya@example.com');
+  await page.getByLabel('Пароль').fill('WinterGift!2026');
+  await page.locator('.avatar-picker label').filter({ hasText: 'Женский 02' }).click();
+  await page.getByRole('button', { name: 'Создать аккаунт' }).click();
+
+  await expect(page.getByRole('heading', { name: 'Привет, Аня!' })).toBeVisible();
+  await expect(page.getByText('Пока нет игр')).toBeVisible();
+  const registration = calls.find((call) => call.path === '/api/auth/register');
+  expect(registration?.body).toMatchObject({ firstName: 'Аня', lastName: 'Снегова', gender: 'female', birthDate: '1994-02-10', avatarId: 'female-02' });
+  expect(registration?.multipart).toBe(false);
+});
+
+test('регистрация загружает своё фото, а после временной ошибки позволяет повторить', async ({ page }) => {
+  const { calls } = await installApi(page, { photoUploadFailures: 1 });
+  await page.goto('/register');
+
+  await page.getByLabel('Имя').fill('Аня');
+  await page.getByLabel('Фамилия').fill('Снегова');
+  await page.getByLabel('Пол').selectOption('female');
+  await page.getByLabel('Дата рождения').fill('1994-02-10');
+  await page.getByLabel('Электронная почта').fill('anya@example.com');
+  await page.getByLabel('Пароль').fill('WinterGift!2026');
+  await page.locator('#register-photo').setInputFiles({
+    name: 'avatar.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/Yf8AAAAASUVORK5CYII=', 'base64'),
+  });
+  await page.getByRole('button', { name: 'Создать аккаунт' }).click();
+
+  await expect(page.getByText(/Аккаунт уже создан, но фото профиля не загрузилось/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Продолжить без фото' })).toBeVisible();
+  const registration = calls.find((call) => call.path === '/api/auth/register');
+  expect(registration?.body).not.toHaveProperty('avatarId');
+  expect(calls.filter((call) => call.path === '/api/profile/avatar' && call.method === 'POST')).toHaveLength(1);
+  await page.getByRole('button', { name: 'Повторить загрузку' }).click();
+
+  await expect(page.getByRole('heading', { name: 'Привет, Аня!' })).toBeVisible();
+  expect(calls.filter((call) => call.path === '/api/auth/register')).toHaveLength(1);
+  const uploads = calls.filter((call) => call.path === '/api/profile/avatar' && call.method === 'POST');
+  expect(uploads).toHaveLength(2);
+  expect(uploads.every((call) => call.multipart && call.headers['x-csrf-token'] === 'csrf-test-token')).toBe(true);
+});
+
+test('после ошибки загрузки регистрации можно продолжить с preset-аватаром', async ({ page }) => {
+  const { calls } = await installApi(page, { photoUploadFailures: 2 });
+  await page.goto('/register');
+  await page.getByLabel('Имя').fill('Аня');
+  await page.getByLabel('Фамилия').fill('Снегова');
+  await page.getByLabel('Пол').selectOption('female');
+  await page.getByLabel('Дата рождения').fill('1994-02-10');
+  await page.getByLabel('Электронная почта').fill('anya@example.com');
+  await page.getByLabel('Пароль').fill('WinterGift!2026');
+  await page.locator('#register-photo').setInputFiles({
+    name: 'avatar.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/Yf8AAAAASUVORK5CYII=', 'base64'),
+  });
+  await page.getByRole('button', { name: 'Создать аккаунт' }).click();
+  await expect(page.getByText(/Аккаунт уже создан, но фото профиля не загрузилось/)).toBeVisible();
+  await page.getByRole('button', { name: 'Продолжить без фото' }).click();
+
+  await expect(page.getByRole('heading', { name: 'Привет, Аня!' })).toBeVisible();
+  expect(calls.filter((call) => call.path === '/api/auth/register')).toHaveLength(1);
+  expect(calls.filter((call) => call.path === '/api/profile/avatar' && call.method === 'POST')).toHaveLength(1);
+});
+
+test('регистрация принимает шесть Unicode code points, а пять не отправляет', async ({ page }) => {
+  const { calls } = await installApi(page);
+  await page.goto('/register');
+  await page.getByLabel('Имя').fill('Аня');
+  await page.getByLabel('Фамилия').fill('Снегова');
+  await page.getByLabel('Пол').selectOption('female');
+  await page.getByLabel('Дата рождения').fill('1994-02-10');
+  await page.getByLabel('Электронная почта').fill('anya@example.com');
+  await page.getByLabel('Пароль').fill('🎅'.repeat(5));
+  await page.getByRole('button', { name: 'Создать аккаунт' }).click();
+  await expect(page.getByText('Пароль должен содержать не менее 6 символов.')).toBeVisible();
+  expect(calls.some((call) => call.path === '/api/auth/register')).toBe(false);
+  await expect(page.getByText(/байт|до\s+\d+\s+символ/i)).toHaveCount(0);
+  await expect(page.getByLabel('Пароль')).toHaveAttribute('minlength', '6');
+  await expect(page.getByLabel('Пароль')).not.toHaveAttribute('maxlength', /.+/);
+
+  await page.getByLabel('Пароль').fill('🎅'.repeat(6));
+  await page.getByRole('button', { name: 'Создать аккаунт' }).click();
+  await expect(page.getByRole('heading', { name: 'Привет, Аня!' })).toBeVisible();
+  expect(calls.find((call) => call.path === '/api/auth/register')?.body?.password).toBe('🎅'.repeat(6));
+});
+
+test('OAuth-кнопки сохраняют безопасный returnTo', async ({ page }) => {
+  await installApi(page);
+  await page.goto('/login?returnTo=%2Fgames%2Fgame-1');
+
+  await expect(page.getByRole('link', { name: 'Google' })).toHaveAttribute('href', '/api/auth/oauth/google/start?returnTo=%2Fgames%2Fgame-1');
+  await expect(page.getByRole('link', { name: 'Яндекс' })).toHaveAttribute('href', '/api/auth/oauth/yandex/start?returnTo=%2Fgames%2Fgame-1');
+});
+
+test('инвайт просит подтверждение, затем login вступает и открывает обязательный wishlist', async ({ page }) => {
+  const { calls } = await installApi(page, { game: { ...game, name: 'Подарки для друзей' } });
+  await page.goto('/invite/invite-secret');
+
+  await expect(page.getByRole('heading', { name: '«Подарки для друзей»' })).toBeVisible();
+  await expect(page).not.toHaveURL(/invite-secret/);
+  await expect(page.getByRole('button', { name: 'Да, присоединиться' })).toBeVisible();
+  expect(calls.some((call) => call.path.endsWith('/accept'))).toBe(false);
+  await page.getByRole('button', { name: 'Да, присоединиться' }).click();
+  await expect(page.getByRole('link', { name: 'Войти' })).toBeVisible();
+  expect(calls.some((call) => call.path.endsWith('/accept'))).toBe(false);
+  await expect(page.getByRole('link', { name: 'Google' })).toHaveAttribute('href', '/api/auth/oauth/google/start?returnTo=%2Finvite');
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Войдите, чтобы продолжить' })).toBeVisible();
+  await page.getByRole('link', { name: 'Войти' }).click();
+  await page.getByLabel('Электронная почта').fill('anya@example.com');
+  await page.getByLabel('Пароль').fill('WinterGift!2026');
+  await page.getByRole('button', { name: 'Войти' }).click();
+
+  await expect(page.getByRole('heading', { name: 'Что подарить?' })).toBeVisible();
+  await expect(page).toHaveURL(/\/games\/game-1\/wishlist$/);
+  await expect(page).not.toHaveURL(/invite-secret/);
+  const accept = calls.find((call) => call.path === '/api/invites/invite-secret/accept');
+  expect(accept?.headers['x-csrf-token']).toBe('csrf-test-token');
+  expect(calls.filter((call) => call.path.endsWith('/accept'))).toHaveLength(1);
+});
+
+test('отказ от инвайта не вступает в игру', async ({ page }) => {
+  const { calls } = await installApi(page);
+  await page.goto('/invite/invite-secret');
+  await expect(page.getByRole('button', { name: 'Нет, не сейчас' })).toBeVisible();
+  await page.getByRole('button', { name: 'Нет, не сейчас' }).click();
+
+  await expect(page.getByRole('heading', { name: /Подарки уже ждут своего Санту/ })).toBeVisible();
+  expect(calls.filter((call) => call.path.endsWith('/accept'))).toHaveLength(0);
+});
+
+test('авторизованный пользователь тоже подтверждает приглашение перед вступлением', async ({ page }) => {
+  const { calls } = await installApi(page, { user });
+  await page.goto('/invite/invite-secret');
+  await expect(page.getByRole('button', { name: 'Да, присоединиться' })).toBeVisible();
+  expect(calls.filter((call) => call.path.endsWith('/accept'))).toHaveLength(0);
+
+  await page.getByRole('button', { name: 'Да, присоединиться' }).click();
+  await expect(page.getByRole('heading', { name: 'Что подарить?' })).toBeVisible();
+  await expect(page).toHaveURL(/\/games\/game-1\/wishlist$/);
+  expect(calls.filter((call) => call.path.endsWith('/accept'))).toHaveLength(1);
+});
+
+test('регистрация по подтверждённому приглашению вступает и открывает wishlist', async ({ page }) => {
+  const { calls } = await installApi(page);
+  await page.goto('/invite/invite-secret');
+  await page.getByRole('button', { name: 'Да, присоединиться' }).click();
+  await page.getByRole('link', { name: 'Создать аккаунт' }).click();
+  await page.getByLabel('Имя').fill('Аня');
+  await page.getByLabel('Фамилия').fill('Снегова');
+  await page.getByLabel('Пол').selectOption('female');
+  await page.getByLabel('Дата рождения').fill('1994-02-10');
+  await page.getByLabel('Электронная почта').fill('anya@example.com');
+  await page.getByLabel('Пароль').fill('WinterGift!2026');
+  await page.getByRole('button', { name: 'Создать аккаунт' }).click();
+
+  await expect(page.getByRole('heading', { name: 'Что подарить?' })).toBeVisible();
+  await expect(page).toHaveURL(/\/games\/game-1\/wishlist$/);
+  expect(calls.filter((call) => call.path === '/api/invites/invite-secret/accept' && call.method === 'POST')).toHaveLength(1);
+  expect(calls.some((call) => call.path.endsWith('/participants'))).toBe(false);
+});
+
+test('создатель создаёт игру и становится её первым участником', async ({ page }) => {
+  const { calls } = await installApi(page, { user });
+  await page.goto('/create-game');
+  await page.getByLabel('Название игры').fill('Тайный обмен 2026');
+  await page.getByRole('button', { name: 'Создать игру' }).click();
+
+  await expect(page.getByRole('heading', { name: 'Тайный обмен 2026', level: 1 })).toBeVisible();
+  const create = calls.find((call) => call.path === '/api/games' && call.method === 'POST');
+  expect(create?.body).toEqual({ name: 'Тайный обмен 2026' });
+  expect(create?.headers['x-csrf-token']).toBe('csrf-test-token');
+});
+
+test('игрок сохраняет оба поля вишлиста', async ({ page }) => {
+  const { calls } = await installApi(page, { user, wishlist: { wants: '', avoids: '', confirmed: false } });
+  await page.goto('/games/game-1/wishlist');
+
+  await page.getByLabel('Что вы хотите получить').fill('Настольную игру');
+  await page.getByLabel('Что точно не хочется получить').fill('Сладости');
+  await page.getByRole('button', { name: 'Сохранить вишлист' }).click();
+
+  await expect(page).toHaveURL(/\/games\/game-1$/);
+  await expect(page.getByText('Вы готовы к жеребьёвке')).toBeVisible();
+  const save = calls.find((call) => call.path.endsWith('/wishlist/me') && call.method === 'PUT');
+  expect(save?.body).toEqual({ wants: 'Настольную игру', avoids: 'Сладости', confirmed: true });
+  expect(save?.headers['x-csrf-token']).toBe('csrf-test-token');
+});
+
+test('вход по прямому URL сначала требует сохранить wishlist, пустой список — подтвердить', async ({ page }) => {
+  const { calls, state } = await installApi(page, { user, wishlist: { wants: '', avoids: '', confirmed: false } });
+  await page.goto('/games/game-1/participants');
+  await expect(page).toHaveURL(/\/games\/game-1\/wishlist$/);
+  await expect(page.getByRole('heading', { name: 'Что подарить?' })).toBeVisible();
+  expect(calls.some((call) => call.path.endsWith('/participants'))).toBe(false);
+  await page.goto('/games/game-1');
+  await expect(page).toHaveURL(/\/games\/game-1\/wishlist$/);
+
+  const save = page.getByRole('button', { name: 'Сохранить вишлист' });
+  await expect(save).toBeDisabled();
+  await page.getByLabel(/У меня нет пожеланий/).check();
+  await expect(save).toBeEnabled();
+  await save.click();
+
+  const saveCall = calls.find((call) => call.path.endsWith('/wishlist/me') && call.method === 'PUT');
+  expect(saveCall?.body).toEqual({ wants: '', avoids: '', confirmed: true });
+  expect(state.wishlist.confirmed).toBe(true);
+  await expect(page).toHaveURL(/\/games\/game-1$/);
+});
+
+test('создатель сохраняет взаимную пару, управляет ссылкой и видит невозможность жеребьёвки', async ({ page }) => {
+  const { calls, state } = await installApi(page, { user, isCreator: true, drawImpossible: true });
+  await page.goto('/games/game-1/participants');
+  await expect(page.getByText('3 из 3 готовы')).toBeVisible();
+
+  const checkboxes = page.locator('.pair-option input[type="checkbox"]');
+  await checkboxes.first().check();
+  await page.getByRole('button', { name: 'Сохранить исключения' }).click();
+  const exclusionSave = calls.find((call) => call.path.endsWith('/exclusions') && call.method === 'PUT');
+  expect(exclusionSave?.body?.pairs).toEqual([{ participantAId: 'member-a', participantBId: 'member-b' }]);
+  await expect(page.getByText('действуют в обе стороны')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Создать ссылку' }).click();
+  await expect(page.getByLabel('Ссылка-приглашение')).toHaveValue('http://127.0.0.1:5173/invite/invite-secret');
+  await page.getByRole('button', { name: 'Отозвать ссылку' }).click();
+  expect(state.inviteActive).toBe(false);
+
+  await page.getByRole('button', { name: 'Начать жеребьёвку' }).click();
+  await expect(page.getByText('С этими исключениями невозможно распределить всех участников. Измените пары и попробуйте снова.')).toBeVisible();
+});
+
+test('участник видит состав без пожеланий и без creator controls', async ({ page }) => {
+  const { calls } = await installApi(page, { user, isCreator: false });
+  await page.goto('/games/game-1/participants');
+
+  await expect(page.getByRole('heading', { name: 'Участники' })).toBeVisible();
+  for (const participant of participants) await expect(page.locator('.participant-list')).toContainText(`${participant.firstName} ${participant.lastName}`);
+  await expect(page.locator('.participant-list')).not.toContainText('Настольная игра');
+  await expect(page.locator('.participant-list')).not.toContainText('Сладости');
+  await expect(page.getByRole('button', { name: 'Создать ссылку' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Сохранить исключения' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Начать жеребьёвку' })).toHaveCount(0);
+  expect(calls.some((call) => call.path.endsWith('/participants'))).toBe(true);
+  expect(calls.some((call) => call.path.endsWith('/exclusions'))).toBe(false);
+});
+
+test('после жеребьёвки участники по-прежнему видят состав, но не вишлисты', async ({ page }) => {
+  const drawnGame = { ...game, state: 'drawn' as const };
+  const { calls } = await installApi(page, { user, game: drawnGame, isCreator: false });
+  await page.goto('/games/game-1/participants');
+
+  await expect(page.getByRole('heading', { name: 'Участники' })).toBeVisible();
+  for (const participant of participants) await expect(page.locator('.participant-list')).toContainText(`${participant.firstName} ${participant.lastName}`);
+  await expect(page.locator('.participant-list')).not.toContainText('Настольная игра');
+  await expect(page.getByRole('button', { name: 'Начать жеребьёвку' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Создать ссылку' })).toHaveCount(0);
+  expect(calls.some((call) => call.path.endsWith('/participants'))).toBe(true);
+  expect(calls.some((call) => call.path.endsWith('/exclusions'))).toBe(false);
+});
+
+test('создатель не может провести жеребьёвку с одним участником', async ({ page }) => {
+  const { calls } = await installApi(page, { user, isCreator: true, participants: [participants[0]] });
+  await page.goto('/games/game-1/participants');
+  await expect(page.getByRole('button', { name: 'Начать жеребьёвку' })).toBeDisabled();
+  expect(calls.some((call) => call.path.endsWith('/draw'))).toBe(false);
+});
+
+test('после жеребьёвки игрок видит только назначенного получателя и его пожелания', async ({ page }) => {
+  const { calls } = await installApi(page, { user, isCreator: true });
+  await page.goto('/games/game-1/participants');
+  await page.getByRole('button', { name: 'Начать жеребьёвку' }).click();
+
+  await expect(page.getByRole('heading', { name: 'Жеребьёвка завершена' })).toBeVisible();
+  await page.getByRole('link', { name: 'Мой получатель' }).click();
+  await expect(page.getByRole('heading', { name: 'Миша Снегов' })).toBeVisible();
+  await expect(page.getByText('Настольная игра')).toBeVisible();
+  await expect(page.getByText('Сладости')).toBeVisible();
+  await expect(page.getByText('Лиза Морозова')).toHaveCount(0);
+  await expect(page.locator('.participant-list')).toHaveCount(0);
+  expect(calls.some((call) => call.path.endsWith('/assignment/me'))).toBe(true);
+});
+
+test('профиль редактируется, принимает аватар и позволяет задать пароль OAuth-пользователю', async ({ page }) => {
+  const oauthUser = { ...user, hasPassword: false, firstName: null, lastName: null, gender: null, birthDate: null, profileComplete: false };
+  const { calls } = await installApi(page, { user: oauthUser });
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto('/profile');
+  await page.waitForResponse((response) => new URL(response.url()).pathname === '/api/profile' && response.request().method() === 'GET');
+  await expect(page.getByLabel('Имя')).toHaveValue('');
+  await expect(page.locator('.avatar-picker img')).toHaveCount(10);
+  expect(await page.locator('.avatar-picker input[value^="male-"]').count()).toBe(5);
+  expect(await page.locator('.avatar-picker input[value^="female-"]').count()).toBe(5);
+  const profileSize = await page.evaluate(() => ({ viewport: window.innerWidth, document: document.documentElement.scrollWidth }));
+  expect(profileSize.document).toBeLessThanOrEqual(profileSize.viewport);
+
+  await page.getByLabel('Имя').fill('Оля');
+  await page.getByLabel('Фамилия').fill('Зимина');
+  await page.getByLabel('Пол').selectOption('female');
+  await page.getByLabel('Дата рождения').fill('1992-12-01');
+  await page.getByRole('button', { name: 'Сохранить профиль' }).click();
+  await expect(page.getByText('Профиль сохранён.')).toBeVisible();
+  await page.locator('.avatar-picker label').filter({ hasText: 'Женский 02' }).click();
+  await expect(page.getByText('Аватар обновлён.')).toBeVisible();
+
+  await page.locator('input[type="file"]').setInputFiles({
+    name: 'avatar.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/Yf8AAAAASUVORK5CYII=', 'base64'),
+  });
+  await expect(page.getByText('Фотография обновлена.')).toBeVisible();
+  await expect(page.getByLabel('Текущий пароль')).toHaveCount(0);
+  await expect(page.getByText('Не менее 6 символов.')).toBeVisible();
+  await expect(page.getByText(/байт|до\s+\d+\s+символ/i)).toHaveCount(0);
+  await expect(page.getByLabel('Пароль', { exact: true })).toHaveAttribute('minlength', '6');
+  await expect(page.getByLabel('Пароль', { exact: true })).not.toHaveAttribute('maxlength', /.+/);
+  const sixCodePoints = '🎅🎄🎁🎄🎅🎁';
+  await page.getByLabel('Пароль', { exact: true }).fill(sixCodePoints);
+  await page.getByRole('button', { name: 'Задать пароль' }).click();
+
+  await expect(page.getByText('Пароль изменён.')).toBeVisible();
+  expect(calls.some((call) => call.path === '/api/profile' && call.method === 'PATCH')).toBe(true);
+  expect(calls.some((call) => call.path === '/api/profile/avatar/preset' && call.method === 'PUT')).toBe(true);
+  expect(calls.some((call) => call.path === '/api/profile/avatar' && call.method === 'POST')).toBe(true);
+  const setPassword = calls.find((call) => call.path === '/api/auth/password');
+  expect(setPassword?.body).toEqual({ newPassword: sixCodePoints });
+});
+
+test('ссылка сброса пароля очищается из адреса после чтения и меняет пароль', async ({ page }) => {
+  const { calls } = await installApi(page);
+  await page.goto('/reset-password?token=reset-secret');
+
+  await expect(page).toHaveURL(/\/reset-password$/);
+  await expect(page.getByText('Не менее 6 символов.')).toBeVisible();
+  await expect(page.getByText(/байт|до\s+\d+\s+символ/i)).toHaveCount(0);
+  await expect(page.getByLabel('Новый пароль')).toHaveAttribute('minlength', '6');
+  await expect(page.getByLabel('Новый пароль')).not.toHaveAttribute('maxlength', /.+/);
+  const sixCodePoints = '🎅🎄🎁🎄🎅🎁';
+  await page.getByLabel('Новый пароль').fill(sixCodePoints);
+  await page.getByRole('button', { name: 'Сохранить новый пароль' }).click();
+  await expect(page.getByText('Пароль изменён.')).toBeVisible();
+  const reset = calls.find((call) => call.path === '/api/auth/password/resets');
+  expect(reset?.body).toEqual({ token: 'reset-secret', newPassword: sixCodePoints });
+});
+
+test('главная страница не переполняет мобильный экран и поддерживает пропуск к содержимому', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await installApi(page);
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: /Подарки уже ждут своего Санту/ })).toBeVisible();
+  await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', '/santa-icon.png');
+
+  const dimensions = await page.evaluate(() => ({ viewport: window.innerWidth, document: document.documentElement.scrollWidth }));
+  expect(dimensions.document).toBeLessThanOrEqual(dimensions.viewport);
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('link', { name: 'К содержимому' })).toBeFocused();
+});
