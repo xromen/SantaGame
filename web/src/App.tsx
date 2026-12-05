@@ -489,6 +489,22 @@ function WishlistPage({ game, csrfToken, onSaved }: { game: Game; csrfToken: str
   </section>;
 }
 
+function ParticipantPicker({ label, participants, value, excludedId, onChange }: { label: string; participants: Participant[]; value: string; excludedId: string; onChange: (id: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const selected = participants.find((person) => person.id === value);
+  return <details className="participant-picker" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary className="participant-picker-trigger" aria-label={label} aria-haspopup="listbox" aria-expanded={open}>
+      {selected ? <><img src={selected.avatarUrl} alt="" /><span>{selected.firstName} {selected.lastName}</span></> : <span className="participant-picker-placeholder">Выберите участника</span>}
+      <span className="participant-picker-chevron" aria-hidden="true">⌄</span>
+    </summary>
+    <div className="participant-picker-options" role="listbox" aria-label={label}>
+      {participants.map((person) => <button type="button" role="option" aria-selected={person.id === value} key={person.id} disabled={person.id === excludedId} onClick={() => { onChange(person.id); setOpen(false); }}>
+        <img src={person.avatarUrl} alt="" /><span>{person.firstName} {person.lastName}</span>{person.id === value && <span aria-hidden="true">✓</span>}
+      </button>)}
+    </div>
+  </details>;
+}
+
 function ParticipantsPage({ game, csrfToken, onDraw }: { game: Game; csrfToken: string; onDraw: () => void }) {
   const navigate = useContext(NavigationContext);
   const canManage = game.isCreator === true && game.state === 'preparing';
@@ -583,9 +599,9 @@ function ParticipantsPage({ game, csrfToken, onDraw }: { game: Game; csrfToken: 
       <div className="panel-heading"><div><h2>Взаимные исключения</h2><p>Отметьте пары, которые не должны дарить друг другу. Правило сработает в обе стороны.</p></div></div>
       {!exclusionsLoaded && !error && <Loading label="Загружаем исключения…" />}
       {exclusionsLoaded && participants.length < 2 ? <p className="muted">Добавьте ещё одного участника, чтобы настроить пары.</p> : exclusionsLoaded && <div className="pair-grid">{pairs.map((pair, index) => <div className="pair-option" key={index}>
-        <select aria-label={`Первый участник, исключение ${index + 1}`} value={pair.participantAId} onChange={(event) => updatePair(index, 'participantAId', event.target.value)}><option value="">Выберите участника</option>{participants.map((person) => <option key={person.id} value={person.id} disabled={person.id === pair.participantBId}>{person.firstName} {person.lastName}</option>)}</select>
+        <ParticipantPicker label={`Первый участник, исключение ${index + 1}`} participants={participants} value={pair.participantAId} excludedId={pair.participantBId} onChange={(id) => updatePair(index, 'participantAId', id)} />
         <span className="two-way" aria-label="взаимно">↔</span>
-        <select aria-label={`Второй участник, исключение ${index + 1}`} value={pair.participantBId} onChange={(event) => updatePair(index, 'participantBId', event.target.value)}><option value="">Выберите участника</option>{participants.map((person) => <option key={person.id} value={person.id} disabled={person.id === pair.participantAId}>{person.firstName} {person.lastName}</option>)}</select>
+        <ParticipantPicker label={`Второй участник, исключение ${index + 1}`} participants={participants} value={pair.participantBId} excludedId={pair.participantAId} onChange={(id) => updatePair(index, 'participantBId', id)} />
         <Button className="button-outline" onClick={() => setPairs((current) => current.filter((_, row) => row !== index))}>Удалить</Button>
       </div>)}<Button className="button-outline" onClick={() => setPairs((current) => [...current, { participantAId: '', participantBId: '' }])}>Добавить исключение</Button></div>}
       {exclusionsLoaded && participants.length > 1 && <Button className="button-outline" onClick={savePairs} disabled={busy}>{busy ? 'Сохраняем…' : 'Сохранить исключения'}</Button>}

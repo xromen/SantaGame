@@ -414,8 +414,18 @@ test('создатель сохраняет взаимную пару, упра�
   await expect(page.getByText('3 из 3 готовы')).toBeVisible();
 
   await page.getByRole('button', { name: 'Добавить исключение' }).click();
-  await page.getByLabel('Первый участник, исключение 1').selectOption('member-a');
-  await page.getByLabel('Второй участник, исключение 1').selectOption('member-b');
+  const firstPicker = page.getByText('Выберите участника').nth(0);
+  await firstPicker.click();
+  const firstOptions = page.getByRole('listbox', { name: 'Первый участник, исключение 1' });
+  await expect(firstOptions.getByRole('option', { name: /Аня Снегова/ }).locator('img')).toHaveAttribute('src', '/avatars/female-01.png');
+  await firstOptions.getByRole('option', { name: /Аня Снегова/ }).focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.participant-picker-trigger').nth(0).locator('img')).toHaveAttribute('src', '/avatars/female-01.png');
+  await page.getByText('Выберите участника').click();
+  const secondOptions = page.getByRole('listbox', { name: 'Второй участник, исключение 1' });
+  await expect(secondOptions.getByRole('option', { name: /Аня Снегова/ })).toBeDisabled();
+  await expect(secondOptions.getByRole('option', { name: /Миша Снегов/ }).locator('img')).toHaveAttribute('src', '/avatars/male-01.png');
+  await secondOptions.getByRole('option', { name: /Миша Снегов/ }).click();
   await page.getByRole('button', { name: 'Сохранить исключения' }).click();
   const exclusionSave = calls.find((call) => call.path.endsWith('/exclusions') && call.method === 'PUT');
   expect(exclusionSave?.body?.pairs).toEqual([{ participantAId: 'member-a', participantBId: 'member-b' }]);
