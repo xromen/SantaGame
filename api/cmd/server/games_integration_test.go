@@ -397,6 +397,9 @@ func TestParticipantsCanLeaveAndCreatorCanKickBeforeDraw(t *testing.T) {
 	ids := []string{seedTestUser(t, a, "leave-creator@example.test", true), seedTestUser(t, a, "leave-guest@example.test", true), seedTestUser(t, a, "leave-outsider@example.test", true)}
 	creator, guest, outsider := testSessionFor(t, a, ids[0]), testSessionFor(t, a, ids[1]), testSessionFor(t, a, ids[2])
 	gameID := seedTestGame(t, a, ids[0], ids[:2], true)
+	if _, err := a.db.Exec(context.Background(), `INSERT INTO game_exclusions(game_id,participant_low_id,participant_high_id) VALUES($1,LEAST($2::uuid,$3::uuid),GREATEST($2::uuid,$3::uuid))`, gameID, ids[0], ids[1]); err != nil {
+		t.Fatal(err)
+	}
 
 	selfKick := callAPI(t, a, http.MethodDelete, "/api/games/"+gameID+"/participants/me", nil, &creator, true, a.cfg.PublicOrigin)
 	requireStatus(t, selfKick, http.StatusForbidden)
@@ -409,6 +412,7 @@ func TestParticipantsCanLeaveAndCreatorCanKickBeforeDraw(t *testing.T) {
 	requireStatus(t, kick, http.StatusNoContent)
 	assertDBCount(t, a, `SELECT count(*) FROM game_members WHERE game_id=$1 AND user_id=$2`, []any{gameID, ids[1]}, 0)
 	assertDBCount(t, a, `SELECT count(*) FROM wishlists WHERE game_id=$1 AND user_id=$2`, []any{gameID, ids[1]}, 0)
+	assertDBCount(t, a, `SELECT count(*) FROM game_exclusions WHERE game_id=$1 AND (participant_low_id=$2 OR participant_high_id=$2)`, []any{gameID, ids[1]}, 0)
 
 	leaveGame := seedTestGame(t, a, ids[0], ids[:2], true)
 	leave := callAPI(t, a, http.MethodDelete, "/api/games/"+leaveGame+"/participants/me", nil, &guest, true, a.cfg.PublicOrigin)

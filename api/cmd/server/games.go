@@ -213,6 +213,16 @@ func (a *app) removeGameMember(w http.ResponseWriter, r *http.Request, gameID, p
 		writeError(w, 403, "forbidden", "Недопустимое действие")
 		return false
 	}
+	for _, query := range []string{
+		`DELETE FROM game_exclusions WHERE game_id=$1 AND (participant_low_id=$2 OR participant_high_id=$2)`,
+		`DELETE FROM assignments WHERE game_id=$1 AND (giver_id=$2 OR recipient_id=$2)`,
+		`DELETE FROM wishlists WHERE game_id=$1 AND user_id=$2`,
+	} {
+		if _, err = tx.Exec(r.Context(), query, gameID, participantID); err != nil {
+			writeError(w, 500, "internal_error", "Не удалось изменить состав игры")
+			return false
+		}
+	}
 	if _, err = tx.Exec(r.Context(), `DELETE FROM game_members WHERE game_id=$1 AND user_id=$2`, gameID, participantID); err != nil {
 		writeError(w, 500, "internal_error", "Не удалось изменить состав игры")
 		return false
