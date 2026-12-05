@@ -107,7 +107,7 @@ func assertParticipantRosterWhitelist(t *testing.T, response *httptest.ResponseR
 	if len(payload.Participants) != len(expectedIDs) {
 		t.Fatalf("participant count = %d, want %d", len(payload.Participants), len(expectedIDs))
 	}
-	wantFields := map[string]bool{"id": true, "firstName": true, "lastName": true, "avatarUrl": true, "ready": true}
+	wantFields := map[string]bool{"id": true, "firstName": true, "lastName": true, "avatarUrl": true, "ready": true, "isMe": true}
 	seenIDs := make(map[string]bool, len(payload.Participants))
 	for _, participant := range payload.Participants {
 		if len(participant) != len(wantFields) {

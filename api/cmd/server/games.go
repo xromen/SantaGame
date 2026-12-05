@@ -206,7 +206,7 @@ func (a *app) removeGameMember(w http.ResponseWriter, r *http.Request, gameID, p
 		return false
 	}
 	if creator == participantID {
-		writeError(w, 400, "validation_failed", "Создатель не может покинуть игру")
+		writeError(w, 403, "forbidden", "Создатель не может покинуть игру")
 		return false
 	}
 	if !creatorAction && actorID != participantID {
