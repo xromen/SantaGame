@@ -7,17 +7,20 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
-	"mime/quotedprintable"
 	"net/http"
 	"net/http/httptest"
-	"net/mail"
 	"net/url"
-	"regexp"
 	"strings"
 	"testing"
-	"time"
 )
+
+func TestPasswordResetRoutesAreNotRegistered(t *testing.T) {
+	a := newApp(config{PublicOrigin: "http://localhost:3000"}, nil)
+	for _, path := range []string{"/api/auth/password/reset-requests", "/api/auth/password/resets"} {
+		response := callAPI(t, a, http.MethodPost, path, map[string]string{}, nil, false, a.cfg.PublicOrigin)
+		requireStatus(t, response, http.StatusNotFound)
+	}
+}
 
 func TestRegisterAndLoginCreateAndRotateSecureSessions(t *testing.T) {
 	a := newIntegrationApp(t)
@@ -37,7 +40,6 @@ func TestRegisterAndLoginCreateAndRotateSecureSessions(t *testing.T) {
 		User struct {
 			ID              string `json:"id"`
 			Email           string `json:"email"`
-			EmailVerified   bool   `json:"emailVerified"`
 			HasPassword     bool   `json:"hasPassword"`
 			FirstName       string `json:"firstName"`
 			LastName        string `json:"lastName"`
@@ -49,8 +51,11 @@ func TestRegisterAndLoginCreateAndRotateSecureSessions(t *testing.T) {
 	if err := json.Unmarshal(registered.Body.Bytes(), &payload); err != nil {
 		t.Fatal(err)
 	}
-	if payload.User.Email != "santa@example.test" || payload.User.FirstName != "Noel" || payload.User.LastName != "Claus" || payload.User.EmailVerified || !payload.User.HasPassword || !payload.User.ProfileComplete || !validAvatarID(strings.TrimSuffix(strings.TrimPrefix(payload.User.AvatarURL, "/avatars/"), ".png")) {
+	if payload.User.Email != "santa@example.test" || payload.User.FirstName != "Noel" || payload.User.LastName != "Claus" || !payload.User.HasPassword || !payload.User.ProfileComplete || !validAvatarID(strings.TrimSuffix(strings.TrimPrefix(payload.User.AvatarURL, "/avatars/"), ".png")) {
 		t.Fatalf("unexpected registration response user: %+v", payload.User)
+	}
+	if strings.Contains(registered.Body.String(), `"emailVerified"`) {
+		t.Fatalf("registration response still exposes email verification state: %s", registered.Body.String())
 	}
 	cookies := registered.Result().Cookies()
 	var sessionCookie, csrfCookie *http.Cookie
@@ -65,7 +70,6 @@ func TestRegisterAndLoginCreateAndRotateSecureSessions(t *testing.T) {
 	if sessionCookie == nil || csrfCookie == nil || sessionCookie.Value == "" || csrfCookie.Value != payload.CSRFToken {
 		t.Fatalf("registration did not set matching session and CSRF cookies: %#v", cookies)
 	}
-	assertDBCount(t, a, `SELECT count(*) FROM mail_outbox WHERE kind='welcome' AND user_id=$1`, []any{payload.User.ID}, 1)
 	var storedTokenHash, storedCSRFHash []byte
 	if err := a.db.QueryRow(context.Background(), `SELECT token_hash,csrf_token_hash FROM user_sessions WHERE user_id=$1`, payload.User.ID).Scan(&storedTokenHash, &storedCSRFHash); err != nil {
 		t.Fatal(err)
@@ -144,7 +148,6 @@ func TestRegisterAcceptsOptionalAndSelectedPresetAvatars(t *testing.T) {
 				t.Fatalf("registration avatar = %q, expected prefix %q/id %q", selected, test.expectedPref, test.expectedID)
 			}
 			assertDBCount(t, a, `SELECT count(*) FROM users WHERE id=$1 AND avatar_kind='preset' AND avatar_ref=$2`, []any{payload.User.ID, selected}, 1)
-			assertDBCount(t, a, `SELECT count(*) FROM mail_outbox WHERE user_id=$1 AND kind='welcome'`, []any{payload.User.ID}, 1)
 		})
 	}
 }
@@ -174,7 +177,6 @@ func TestRegisterRejectsMalformedPresetAvatarIDs(t *testing.T) {
 			assertDBCount(t, a, `SELECT count(*) FROM users WHERE email=$1`, []any{email}, 0)
 		})
 	}
-	assertDBCount(t, a, `SELECT count(*) FROM mail_outbox WHERE kind='welcome'`, nil, 0)
 }
 
 func TestRegistrationAcceptsSixASCIICharactersAndHidesInternalMaximum(t *testing.T) {
@@ -272,73 +274,6 @@ func TestAuthSessionRestoresStableCSRFAndLogoutRevokesSession(t *testing.T) {
 	}
 	profile := callAPI(t, a, http.MethodGet, "/api/profile", nil, &active, false, "")
 	requireStatus(t, profile, http.StatusUnauthorized)
-}
-
-func TestPasswordResetIsGenericOneTimeAndRevokesSessions(t *testing.T) {
-	a := newIntegrationApp(t)
-	capture := newSMTPCapture(t)
-	a.cfg.SMTPHost, a.cfg.SMTPPort = capture.hostPort()
-	a.cfg.SMTPFrom = "no-reply@example.test"
-	userID := seedTestUser(t, a, "reset@example.test", true)
-	oldPassword := "old secure password"
-	oldHash, err := hashPassword(oldPassword)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := a.db.Exec(context.Background(), `INSERT INTO password_credentials(user_id,password_hash) VALUES($1,$2)`, userID, oldHash); err != nil {
-		t.Fatal(err)
-	}
-	oldSession := testSessionFor(t, a, userID)
-
-	unknown := callAPI(t, a, http.MethodPost, "/api/auth/password/reset-requests", map[string]string{"email": "missing@example.test"}, nil, false, a.cfg.PublicOrigin)
-	requireStatus(t, unknown, http.StatusAccepted)
-	existing := callAPI(t, a, http.MethodPost, "/api/auth/password/reset-requests", map[string]string{"email": " RESET@EXAMPLE.TEST "}, nil, false, a.cfg.PublicOrigin)
-	requireStatus(t, existing, http.StatusAccepted)
-	if unknown.Body.String() != existing.Body.String() {
-		t.Fatalf("password reset response reveals account existence: %q vs %q", unknown.Body.String(), existing.Body.String())
-	}
-	var message string
-	select {
-	case message = <-capture.messages:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for the reset email")
-	}
-	parsed, err := mail.ReadMessage(strings.NewReader(message))
-	if err != nil {
-		t.Fatal(err)
-	}
-	decoded, err := io.ReadAll(quotedprintable.NewReader(parsed.Body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	tokenMatch := regexp.MustCompile(`token=([A-Za-z0-9_-]{43})`).FindSubmatch(decoded)
-	if len(tokenMatch) != 2 {
-		t.Fatalf("reset message does not contain a 32-byte URL-safe token: %s", decoded)
-	}
-	reset := callAPI(t, a, http.MethodPost, "/api/auth/password/resets", map[string]string{"token": string(tokenMatch[1]), "newPassword": "new secure password"}, nil, false, a.cfg.PublicOrigin)
-	requireStatus(t, reset, http.StatusNoContent)
-	var encoded string
-	if err := a.db.QueryRow(context.Background(), `SELECT password_hash FROM password_credentials WHERE user_id=$1`, userID).Scan(&encoded); err != nil || !verifyPassword(encoded, "new secure password") || verifyPassword(encoded, oldPassword) {
-		t.Fatalf("reset did not replace password hash: err=%v", err)
-	}
-	var revoked bool
-	if err := a.db.QueryRow(context.Background(), `SELECT revoked_at IS NOT NULL FROM user_sessions WHERE token_hash=$1`, tokenHash(oldSession.token)).Scan(&revoked); err != nil || !revoked {
-		t.Fatalf("reset did not revoke existing session: revoked=%t err=%v", revoked, err)
-	}
-	used := callAPI(t, a, http.MethodPost, "/api/auth/password/resets", map[string]string{"token": string(tokenMatch[1]), "newPassword": "another secure password"}, nil, false, a.cfg.PublicOrigin)
-	requireStatus(t, used, http.StatusBadRequest)
-	if responseErrorCode(t, used) != "validation_failed" {
-		t.Fatalf("unexpected used-token error: %s", used.Body.String())
-	}
-	expiredToken, err := randomToken(32)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := a.db.Exec(context.Background(), `INSERT INTO auth_tokens(id,user_id,purpose,token_hash,created_at,expires_at) VALUES($1,$2,'password_reset',$3,now()-interval '2 hours',now()-interval '1 hour')`, newUUID(), userID, tokenHash(expiredToken)); err != nil {
-		t.Fatal(err)
-	}
-	expired := callAPI(t, a, http.MethodPost, "/api/auth/password/resets", map[string]string{"token": expiredToken, "newPassword": "another secure password"}, nil, false, a.cfg.PublicOrigin)
-	requireStatus(t, expired, http.StatusBadRequest)
 }
 
 func TestChangePasswordChecksCurrentPasswordAndRotatesSession(t *testing.T) {
@@ -453,16 +388,15 @@ func TestOAuthLoginCreatesIdentityWithoutLinkingExistingEmail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !u.EmailVerified || u.HasPassword || u.ProfileComplete || u.FirstName == nil || *u.FirstName != "Google" || u.LastName == nil || *u.LastName != "User" {
+	if u.HasPassword || u.ProfileComplete || u.FirstName == nil || *u.FirstName != "Google" || u.LastName == nil || *u.LastName != "User" {
 		t.Fatalf("unexpected OAuth-created user: %+v", u)
 	}
+	assertDBCount(t, a, `SELECT count(*) FROM users WHERE id=$1 AND email_verified_at IS NOT NULL`, []any{userID}, 1)
 	assertDBCount(t, a, `SELECT count(*) FROM user_sessions WHERE token_hash=$1 AND csrf_token_hash=$2`, []any{tokenHash(token), tokenHash(csrf)}, 1)
-	assertDBCount(t, a, `SELECT count(*) FROM mail_outbox WHERE kind='welcome' AND user_id=$1`, []any{userID}, 1)
 	secondUserID, token2, csrf2, err := a.completeOAuthLogin(context.Background(), "google", identity, token)
 	if err != nil || secondUserID != userID || token2 == token {
 		t.Fatalf("repeat OAuth login did not reuse account and rotate session: user=%s token changed=%t err=%v", secondUserID, token2 != token, err)
 	}
-	assertDBCount(t, a, `SELECT count(*) FROM mail_outbox WHERE kind='welcome' AND user_id=$1`, []any{userID}, 1)
 	var oldRevoked bool
 	if err := a.db.QueryRow(context.Background(), `SELECT revoked_at IS NOT NULL FROM user_sessions WHERE token_hash=$1`, tokenHash(token)).Scan(&oldRevoked); err != nil || !oldRevoked {
 		t.Fatalf("OAuth login did not revoke prior session: revoked=%t err=%v", oldRevoked, err)

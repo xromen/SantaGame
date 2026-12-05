@@ -24,6 +24,10 @@ type testSession struct {
 }
 
 func newIntegrationApp(t *testing.T) *app {
+	return newIntegrationAppWithMigrations(t, "")
+}
+
+func newIntegrationAppWithMigrations(t *testing.T, migrationsDir string) *app {
 	t.Helper()
 	connectionString := os.Getenv("SANTAGAME_TEST_DATABASE_URL")
 	if connectionString == "" {
@@ -72,8 +76,10 @@ func newIntegrationApp(t *testing.T) *app {
 	if err := db.Ping(ctx); err != nil {
 		t.Fatalf("ping isolated test schema: %v", err)
 	}
-	_, file, _, _ := runtime.Caller(0)
-	migrationsDir := filepath.Join(filepath.Dir(file), "..", "..", "migrations")
+	if migrationsDir == "" {
+		_, file, _, _ := runtime.Caller(0)
+		migrationsDir = filepath.Join(filepath.Dir(file), "..", "..", "migrations")
+	}
 	if err := applyMigrations(ctx, db, migrationsDir); err != nil {
 		t.Fatalf("apply PostgreSQL migrations: %v", err)
 	}

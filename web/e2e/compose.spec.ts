@@ -1,7 +1,6 @@
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
 const appUrl = process.env.E2E_BASE_URL || 'http://localhost:13000';
-const mailpitUrl = process.env.MAILPIT_API_URL || 'http://localhost:18025';
 const password = 'WinterGift!2026';
 
 type Participant = {
@@ -12,17 +11,6 @@ type Participant = {
   wants: string;
   avoids: string;
 };
-
-type MailSummary = {
-  ID?: string;
-  id?: string;
-  Subject?: string;
-  subject?: string;
-  To?: Array<{ Address?: string; address?: string }> | string[];
-  to?: Array<{ Address?: string; address?: string }> | string[];
-};
-
-type FullMail = MailSummary & { Text?: string; text?: string; HTML?: string; html?: string };
 
 function fullName(person: Participant) {
   return `${person.firstName} ${person.lastName}`;
@@ -72,52 +60,13 @@ async function fetchJson<T>(page: Page, path: string): Promise<T> {
   return await response.json() as T;
 }
 
-function mailRecipients(message: MailSummary): string[] {
-  const to = message.To ?? message.to ?? [];
-  if (typeof to === 'string') return [to.toLowerCase()];
-  return to.map((entry) => typeof entry === 'string' ? entry.toLowerCase() : (entry.Address ?? entry.address ?? '').toLowerCase());
-}
-
-function mailSubject(message: MailSummary): string {
-  return message.Subject ?? message.subject ?? '';
-}
-
-async function listMail(request: APIRequestContext): Promise<MailSummary[]> {
-  const response = await request.get(`${mailpitUrl}/api/v1/messages?start=0&limit=100`);
-  expect(response.status(), 'Mailpit messages API').toBe(200);
-  const body = await response.json() as { messages?: MailSummary[]; Messages?: MailSummary[] };
-  return body.messages ?? body.Messages ?? [];
-}
-
-async function getMail(request: APIRequestContext, summary: MailSummary): Promise<FullMail> {
-  const id = summary.ID ?? summary.id;
-  expect(id, 'Mailpit message ID').toBeTruthy();
-  const response = await request.get(`${mailpitUrl}/api/v1/message/${encodeURIComponent(id!)}`);
-  expect(response.status(), `Mailpit message ${id}`).toBe(200);
-  return await response.json() as FullMail;
-}
-
-async function waitForMail(request: APIRequestContext, matcher: (message: MailSummary) => boolean) {
-  await expect.poll(async () => (await listMail(request)).filter(matcher).length, {
-    timeout: 45_000,
-    intervals: [500, 1_000, 2_000],
-    message: 'ожидание письма в Mailpit',
-  }).toBeGreaterThan(0);
-  return (await listMail(request)).find(matcher)!;
-}
-
-async function detailsOf(mail: FullMail): Promise<string> {
-  return `${mail.Text ?? mail.text ?? ''}\n${mail.HTML ?? mail.html ?? ''}`;
-}
-
-test('Compose: регистрация, invite auto-join, готовность, взаимное исключение, жеребьёвка и письма Mailpit', async ({ browser, page, request }) => {
+test('Compose: registration, invite auto-join, readiness, exclusions, draw, and assignments without email', async ({ browser, page }) => {
   const contextA = await browser.newContext();
   const contextB = await browser.newContext();
   const contextC = await browser.newContext();
   const friendPageA = await contextA.newPage();
   const friendPageB = await contextB.newPage();
   const friendPageC = await contextC.newPage();
-  const mailpit = request;
   const run = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
   const people: Participant[] = [
     { firstName: 'Анна', lastName: `Морозова${run.slice(-2)}`, gender: 'female', email: `santa-e2e-${run}-owner@example.test`, wants: `Набор чая owner ${run}`, avoids: `Не дарить свечи owner ${run}` },
@@ -267,52 +216,6 @@ test('Compose: регистрация, invite auto-join, готовность, �
     expect(assignments.map((assignment) => assignment.recipientName).sort()).toEqual([...names].sort());
     expect(assignments.some((assignment) => fullName(assignment.giver) === fullName(creator) && assignment.recipientName === fullName(friendA))).toBe(false);
     expect(assignments.some((assignment) => fullName(assignment.giver) === fullName(friendA) && assignment.recipientName === fullName(creator))).toBe(false);
-
-    await expect.poll(async () => {
-      const messages = await listMail(mailpit);
-      return people.filter((person) => messages.some((message) => mailRecipients(message).includes(person.email) && mailSubject(message).includes('Добро пожаловать'))).length;
-    }, { timeout: 45_000, intervals: [500, 1_000, 2_000], message: 'четыре welcome-письма в Mailpit' }).toBe(4);
-
-    for (const person of people) {
-      const welcome = await waitForMail(mailpit, (message) => mailRecipients(message).includes(person.email) && mailSubject(message).includes('Добро пожаловать'));
-      const body = await detailsOf(await getMail(mailpit, welcome));
-      expect(body).toContain('Аккаунт создан');
-    }
-
-    for (const assignment of assignments) {
-      const drawMail = await waitForMail(mailpit, (message) => mailRecipients(message).includes(assignment.giver.email) && mailSubject(message).includes(gameName));
-      const body = await detailsOf(await getMail(mailpit, drawMail));
-      expect(body).toContain(assignment.recipientName);
-      expect(body).toContain(assignment.wants);
-      expect(body).toContain(assignment.avoids);
-      for (const other of assignments.filter((candidate) => candidate.giver.email !== assignment.giver.email)) {
-        expect(body).not.toContain(other.recipientName);
-        expect(body).not.toContain(other.wants);
-        expect(body).not.toContain(other.avoids);
-      }
-    }
-
-    await friendPageB.goto('/forgot-password');
-    await friendPageB.getByLabel('Электронная почта').fill(friendB.email);
-    await friendPageB.getByRole('button', { name: 'Отправить ссылку' }).click();
-    await expect(friendPageB.getByRole('status').filter({ hasText: 'письмо уже отправлено' })).toBeVisible();
-    const resetMail = await waitForMail(mailpit, (message) => mailRecipients(message).includes(friendB.email) && mailSubject(message).includes('Сброс пароля'));
-    const resetBody = await detailsOf(await getMail(mailpit, resetMail));
-    const resetLink = resetBody.match(/http:\/\/localhost:13000\/reset-password\?token=[A-Za-z0-9_-]+/)?.[0];
-    expect(resetLink, 'password reset link in email').toBeTruthy();
-
-    await friendPageB.goto(resetLink!);
-    await expect(friendPageB).toHaveURL(/\/reset-password$/);
-    await friendPageB.getByLabel('Новый пароль').fill('NewWinterGift!2026');
-    await friendPageB.getByRole('button', { name: 'Сохранить новый пароль' }).click();
-    await expect(friendPageB.getByRole('status').filter({ hasText: 'Пароль изменён' })).toBeVisible();
-
-    const freshPage = await contextB.newPage();
-    await freshPage.goto('/login');
-    await freshPage.getByLabel('Электронная почта').fill(friendB.email);
-    await freshPage.getByLabel('Пароль').fill('NewWinterGift!2026');
-    await freshPage.getByRole('button', { name: 'Войти' }).click();
-    await expect(freshPage.getByRole('heading', { name: `Привет, ${friendB.firstName}!` })).toBeVisible();
   } finally {
     await contextA.close();
     await contextB.close();

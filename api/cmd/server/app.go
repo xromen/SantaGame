@@ -25,7 +25,6 @@ import (
 
 type config struct {
 	HTTPAddr, PublicOrigin, DatabaseURL, UploadDir, MigrationsDir string
-	SMTPHost, SMTPPort, SMTPFrom, SMTPUsername, SMTPPassword      string
 	GoogleClientID, GoogleSecret, YandexClientID, YandexSecret    string
 }
 
@@ -38,7 +37,6 @@ type app struct {
 type user struct {
 	ID              string  `json:"id"`
 	Email           string  `json:"email"`
-	EmailVerified   bool    `json:"emailVerified"`
 	HasPassword     bool    `json:"hasPassword"`
 	FirstName       *string `json:"firstName"`
 	LastName        *string `json:"lastName"`
@@ -75,8 +73,6 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("POST /api/auth/logout", a.logout)
 	mux.HandleFunc("GET /api/auth/oauth/{provider}/start", a.oauthStart)
 	mux.HandleFunc("GET /api/auth/oauth/{provider}/callback", a.oauthCallback)
-	mux.HandleFunc("POST /api/auth/password/reset-requests", a.requestPasswordReset)
-	mux.HandleFunc("POST /api/auth/password/resets", a.resetPassword)
 	mux.HandleFunc("POST /api/auth/password", a.changePassword)
 	mux.HandleFunc("GET /api/profile", a.getProfile)
 	mux.HandleFunc("PATCH /api/profile", a.patchProfile)
@@ -87,6 +83,8 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("POST /api/games", a.createGame)
 	mux.HandleFunc("GET /api/games/{gameID}", a.getGame)
 	mux.HandleFunc("GET /api/games/{gameID}/participants", a.listParticipants)
+	mux.HandleFunc("DELETE /api/games/{gameID}/participants/me", a.leaveGame)
+	mux.HandleFunc("DELETE /api/games/{gameID}/participants/{participantID}", a.removeParticipant)
 	mux.HandleFunc("GET /api/games/{gameID}/exclusions", a.getExclusions)
 	mux.HandleFunc("PUT /api/games/{gameID}/exclusions", a.putExclusions)
 	mux.HandleFunc("POST /api/games/{gameID}/invites", a.createInvite)
@@ -276,14 +274,12 @@ func (a *app) loadUser(ctx context.Context, q interface {
 	var u user
 	var first, last, gender pgtype.Text
 	var birth pgtype.Date
-	var verified *time.Time
 	var hasPassword bool
 	var kind, ref string
-	err := q.QueryRow(ctx, `SELECT u.id::text,u.email,u.email_verified_at,u.first_name,u.last_name,u.gender,u.birth_date,u.avatar_kind,u.avatar_ref,EXISTS(SELECT 1 FROM password_credentials pc WHERE pc.user_id=u.id) FROM users u WHERE u.id=$1`, userID).Scan(&u.ID, &u.Email, &verified, &first, &last, &gender, &birth, &kind, &ref, &hasPassword)
+	err := q.QueryRow(ctx, `SELECT u.id::text,u.email,u.first_name,u.last_name,u.gender,u.birth_date,u.avatar_kind,u.avatar_ref,EXISTS(SELECT 1 FROM password_credentials pc WHERE pc.user_id=u.id) FROM users u WHERE u.id=$1`, userID).Scan(&u.ID, &u.Email, &first, &last, &gender, &birth, &kind, &ref, &hasPassword)
 	if err != nil {
 		return user{}, err
 	}
-	u.EmailVerified = verified != nil
 	u.HasPassword = hasPassword
 	if first.Valid {
 		value := first.String

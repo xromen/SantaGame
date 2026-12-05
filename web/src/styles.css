@@ -194,6 +194,7 @@ input::placeholder, textarea::placeholder { color: #9a9da4; }
 .pair-option img { width: 36px; height: 36px; }
 .pair-option span:not(.two-way) { flex: 1; }
 .two-way { color: var(--brand-dark); font-size: 21px; font-weight: 800; }
+.pair-option select { flex: 1; min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 9px; background: #fff; color: inherit; }
 
 .assignment-wrap { max-width: 760px; margin: 20px auto; }
 .result-banner { margin: 0 auto 19px; padding: 28px; border-radius: 19px; background: linear-gradient(120deg, #21443f, #3b705b); color: #fff; text-align: center; }

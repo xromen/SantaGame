@@ -138,13 +138,32 @@ jobs:
       group: santagame-production
       cancel-in-progress: false
     steps:
+      - name: Preserve root production environment
+        id: preserve-env
+        shell: bash
+        run: |
+          env_file="$GITHUB_WORKSPACE/.env"
+          env_backup="$RUNNER_TEMP/santagame-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.env"
+          if [ -s "$env_file" ]; then
+            install -m 600 "$env_file" "$env_backup"
+            echo "backup=$env_backup" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Check out source
         uses: actions/checkout@v7
+
+      - name: Restore root production environment
+        if: steps.preserve-env.outputs.backup != ''
+        shell: bash
+        env:
+          ENV_BACKUP: ${{ steps.preserve-env.outputs.backup }}
+        run: |
+          install -m 600 "$ENV_BACKUP" "$GITHUB_WORKSPACE/.env"
 
       - name: Validate production credentials
         shell: bash
         run: |
-          env_file=/opt/santagame/.env
+          env_file="$GITHUB_WORKSPACE/.env"
           test -s "$env_file" || { echo 'Production environment file is missing or empty.' >&2; exit 1; }
           grep -q '^POSTGRES_PASSWORD=.' "$env_file" || { echo 'POSTGRES_PASSWORD must be set in the production environment file.' >&2; exit 1; }
           grep -q '^DATABASE_URL=.' "$env_file" || { echo 'DATABASE_URL must be set in the production environment file.' >&2; exit 1; }
@@ -154,7 +173,17 @@ jobs:
           fi
 
       - name: Validate production configuration
-        run: docker compose --project-name santagame --env-file /opt/santagame/.env -f compose.yaml -f compose.production.yaml config --quiet
+        run: docker compose --project-name santagame --env-file .env -f compose.yaml -f compose.production.yaml config --quiet
 
       - name: Build and deploy
-        run: docker compose --project-name santagame --env-file /opt/santagame/.env -f compose.yaml -f compose.production.yaml up --detach --build --remove-orphans --wait
+        run: docker compose --project-name santagame --env-file .env -f compose.yaml -f compose.production.yaml up --detach --build --remove-orphans --wait
+
+      - name: Remove temporary production environment copy
+        if: always()
+        shell: bash
+        env:
+          ENV_BACKUP: ${{ steps.preserve-env.outputs.backup }}
+        run: |
+          if [ -n "$ENV_BACKUP" ]; then
+            rm -f -- "$ENV_BACKUP"
+          fi

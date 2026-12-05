@@ -3,7 +3,6 @@ import { expect, test, type Page } from '@playwright/test';
 type MockUser = {
   id: string;
   email: string;
-  emailVerified: boolean;
   hasPassword: boolean;
   firstName: string | null;
   lastName: string | null;
@@ -19,7 +18,7 @@ type ApiCall = { path: string; method: string; body?: Record<string, unknown>; m
 type Reply = { status?: number; body?: unknown };
 
 const user: MockUser = {
-  id: 'user-1', email: 'anya@example.com', emailVerified: false, hasPassword: true,
+  id: 'user-1', email: 'anya@example.com', hasPassword: true,
   firstName: 'Аня', lastName: 'Снегова', gender: 'female', birthDate: '1994-02-10',
   avatarUrl: '/avatars/female-01.png', profileComplete: true,
 };
@@ -97,10 +96,6 @@ async function installApi(page: Page, initial: MockState = {}) {
     } else if (method === 'POST' && path === '/api/auth/logout') {
       state.user = null;
       response = reply(204);
-    } else if (method === 'POST' && path === '/api/auth/password/reset-requests') {
-      response = reply(202, { message: 'Если аккаунт существует, письмо отправлено.' });
-    } else if (method === 'POST' && path === '/api/auth/password/resets') {
-      response = reply(204);
     } else if (method === 'POST' && path === '/api/auth/password') {
       if (state.user) state.user = { ...state.user, hasPassword: true };
       response = reply(204);
@@ -114,7 +109,10 @@ async function installApi(page: Page, initial: MockState = {}) {
     } else if (method === 'GET' && /^\/api\/games\/[^/]+$/.test(path)) {
       response = reply(200, gameDetails());
     } else if (method === 'GET' && path === `/api/games/${state.game.id}/participants`) {
-      response = reply(200, { participants: state.participants });
+      response = reply(200, { participants: state.participants.map((person) => ({ ...person, isMe: person.id === 'member-a' })) });
+    } else if (method === 'DELETE' && path.startsWith(`/api/games/${state.game.id}/participants/`)) {
+      state.participants = state.participants.filter((person) => path.endsWith('/me') ? person.id !== 'member-a' : person.id !== path.split('/').pop());
+      response = reply(204);
     } else if (method === 'GET' && path === `/api/games/${state.game.id}/exclusions`) {
       response = reply(200, { pairs: state.exclusions });
     } else if (method === 'PUT' && path === `/api/games/${state.game.id}/exclusions`) {
@@ -415,8 +413,9 @@ test('создатель сохраняет взаимную пару, упра�
   await page.goto('/games/game-1/participants');
   await expect(page.getByText('3 из 3 готовы')).toBeVisible();
 
-  const checkboxes = page.locator('.pair-option input[type="checkbox"]');
-  await checkboxes.first().check();
+  await page.getByRole('button', { name: 'Добавить исключение' }).click();
+  await page.getByLabel('Первый участник, исключение 1').selectOption('member-a');
+  await page.getByLabel('Второй участник, исключение 1').selectOption('member-b');
   await page.getByRole('button', { name: 'Сохранить исключения' }).click();
   const exclusionSave = calls.find((call) => call.path.endsWith('/exclusions') && call.method === 'PUT');
   expect(exclusionSave?.body?.pairs).toEqual([{ participantAId: 'member-a', participantBId: 'member-b' }]);
@@ -429,6 +428,24 @@ test('создатель сохраняет взаимную пару, упра�
 
   await page.getByRole('button', { name: 'Начать жеребьёвку' }).click();
   await expect(page.getByText('С этими исключениями невозможно распределить всех участников. Измените пары и попробуйте снова.')).toBeVisible();
+});
+
+test('участник выходит из игры', async ({ page }) => {
+  const { calls } = await installApi(page, { user, isCreator: false });
+  page.on('dialog', (dialog) => dialog.accept());
+  await page.goto('/games/game-1/participants');
+  await page.getByRole('button', { name: 'Выйти из игры' }).click();
+  expect(calls.some((call) => call.path.endsWith('/participants/me') && call.method === 'DELETE')).toBe(true);
+  await expect(page).toHaveURL(/\/$/);
+});
+
+test('создатель может выгнать участника, но не себя', async ({ page }) => {
+  const { calls } = await installApi(page, { user, isCreator: true });
+  page.on('dialog', (dialog) => dialog.accept());
+  await page.goto('/games/game-1/participants');
+  await expect(page.locator('.participant-list li').first().getByRole('button', { name: 'Выгнать' })).toHaveCount(0);
+  await page.locator('.participant-list li').nth(1).getByRole('button', { name: 'Выгнать' }).click();
+  expect(calls.some((call) => call.path.endsWith('/participants/member-b') && call.method === 'DELETE')).toBe(true);
 });
 
 test('участник видит состав без пожеланий и без creator controls', async ({ page }) => {
@@ -488,6 +505,7 @@ test('профиль редактируется, принимает аватар
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto('/profile');
   await page.waitForResponse((response) => new URL(response.url()).pathname === '/api/profile' && response.request().method() === 'GET');
+  await expect(page.getByText('Email: anya@example.com', { exact: true })).toBeVisible();
   await expect(page.getByLabel('Имя')).toHaveValue('');
   await expect(page.locator('.avatar-picker img')).toHaveCount(10);
   expect(await page.locator('.avatar-picker input[value^="male-"]').count()).toBe(5);
@@ -527,21 +545,18 @@ test('профиль редактируется, принимает аватар
   expect(setPassword?.body).toEqual({ newPassword: sixCodePoints });
 });
 
-test('ссылка сброса пароля очищается из адреса после чтения и меняет пароль', async ({ page }) => {
+test('email password recovery UI and routes have been removed', async ({ page }) => {
   const { calls } = await installApi(page);
-  await page.goto('/reset-password?token=reset-secret');
+  await page.goto('/login');
+  await expect(page.locator('a[href*="forgot-password"]')).toHaveCount(0);
 
-  await expect(page).toHaveURL(/\/reset-password$/);
-  await expect(page.getByText('Не менее 6 символов.')).toBeVisible();
-  await expect(page.getByText(/байт|до\s+\d+\s+символ/i)).toHaveCount(0);
-  await expect(page.getByLabel('Новый пароль')).toHaveAttribute('minlength', '6');
-  await expect(page.getByLabel('Новый пароль')).not.toHaveAttribute('maxlength', /.+/);
-  const sixCodePoints = '🎅🎄🎁🎄🎅🎁';
-  await page.getByLabel('Новый пароль').fill(sixCodePoints);
-  await page.getByRole('button', { name: 'Сохранить новый пароль' }).click();
-  await expect(page.getByText('Пароль изменён.')).toBeVisible();
-  const reset = calls.find((call) => call.path === '/api/auth/password/resets');
-  expect(reset?.body).toEqual({ token: 'reset-secret', newPassword: sixCodePoints });
+  for (const path of ['/forgot-password', '/reset-password?token=reset-secret']) {
+    await page.goto(path);
+    await expect(page.locator('.content-narrow a.button-primary[href="/"]')).toBeVisible();
+    await expect(page.locator('form')).toHaveCount(0);
+  }
+
+  expect(calls.some((call) => call.path.includes('/auth/password/reset'))).toBe(false);
 });
 
 test('главная страница не переполняет мобильный экран и поддерживает пропуск к содержимому', async ({ page }) => {

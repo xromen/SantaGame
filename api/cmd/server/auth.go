@@ -5,10 +5,8 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
-	"log"
 	"net/http"
 	"net/mail"
-	"net/url"
 	"strings"
 	"time"
 
@@ -70,9 +68,6 @@ func (a *app) register(w http.ResponseWriter, r *http.Request) {
 	_, err = tx.Exec(r.Context(), `INSERT INTO users(id,email,first_name,last_name,gender,birth_date,avatar_kind,avatar_ref) VALUES($1,$2,$3,$4,$5,$6,'preset',$7)`, userID, input.Email, cleanText(input.FirstName), cleanText(input.LastName), input.Gender, input.BirthDate, avatarID)
 	if err == nil {
 		_, err = tx.Exec(r.Context(), `INSERT INTO password_credentials(user_id,password_hash) VALUES($1,$2)`, userID, passwordHash)
-	}
-	if err == nil {
-		_, err = tx.Exec(r.Context(), `INSERT INTO mail_outbox(id,kind,user_id) VALUES($1,'welcome',$2)`, newUUID(), userID)
 	}
 	if err != nil {
 		var pgErr *pgconn.PgError
@@ -197,112 +192,6 @@ func (a *app) logout(w http.ResponseWriter, r *http.Request) {
 	}
 	cookie, _ := r.Cookie("santa_session")
 	_, _ = a.db.Exec(r.Context(), `UPDATE user_sessions SET revoked_at=now() WHERE token_hash=$1 AND revoked_at IS NULL`, tokenHash(cookie.Value))
-	clearSessionCookie(w, strings.HasPrefix(a.cfg.PublicOrigin, "https://"))
-	w.WriteHeader(http.StatusNoContent)
-}
-
-func (a *app) requestPasswordReset(w http.ResponseWriter, r *http.Request) {
-	if !a.requireOrigin(w, r) {
-		return
-	}
-	var input struct {
-		Email string `json:"email"`
-	}
-	if !decodeJSON(w, r, &input) {
-		return
-	}
-	if !a.rateAllowed(w, r, input.Email, 5) {
-		return
-	}
-	input.Email = normalizeEmail(input.Email)
-	if validEmail(input.Email) {
-		var userID string
-		if err := a.db.QueryRow(r.Context(), `SELECT id::text FROM users WHERE email=$1`, input.Email).Scan(&userID); err == nil {
-			token, tokenErr := randomToken(32)
-			if tokenErr == nil {
-				tx, txErr := a.db.Begin(r.Context())
-				if txErr == nil {
-					_, txErr = tx.Exec(r.Context(), `UPDATE auth_tokens SET used_at=now() WHERE user_id=$1 AND purpose='password_reset' AND used_at IS NULL`, userID)
-					if txErr == nil {
-						_, txErr = tx.Exec(r.Context(), `INSERT INTO auth_tokens(id,user_id,purpose,token_hash,expires_at) VALUES($1,$2,'password_reset',$3,now()+interval '30 minutes')`, newUUID(), userID, tokenHash(token))
-					}
-					if txErr == nil {
-						txErr = tx.Commit(r.Context())
-					} else {
-						_ = tx.Rollback(r.Context())
-					}
-					if txErr == nil {
-						link := a.cfg.PublicOrigin + "/reset-password?token=" + url.QueryEscape(token)
-						body := "Для смены пароля откройте ссылку в течение 30 минут:\n\n" + link + "\n\nЕсли вы не запрашивали смену пароля, проигнорируйте это письмо."
-						go func(email, subject, message string) {
-							mailCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-							defer cancel()
-							if err := a.sendMail(mailCtx, email, subject, message); err != nil {
-								log.Printf("password reset email delivery failed")
-							}
-						}(input.Email, "Сброс пароля Тайного Санты", body)
-					}
-				}
-			}
-		}
-	}
-	writeJSON(w, http.StatusAccepted, map[string]string{"message": "Если аккаунт с таким email существует, мы отправили инструкцию по восстановлению"})
-}
-
-func (a *app) resetPassword(w http.ResponseWriter, r *http.Request) {
-	if !a.requireOrigin(w, r) {
-		return
-	}
-	var input struct {
-		Token       string `json:"token"`
-		NewPassword string `json:"newPassword"`
-	}
-	if !decodeJSON(w, r, &input) {
-		return
-	}
-	if !a.rateAllowed(w, r, "", 8) {
-		return
-	}
-	if len(input.Token) < 40 || len(input.Token) > 128 || validatePassword(input.NewPassword) != nil {
-		writeError(w, 400, "validation_failed", "Проверьте токен и новый пароль")
-		return
-	}
-	newHash, err := hashPassword(input.NewPassword)
-	if err != nil {
-		writeError(w, 500, "internal_error", "Не удалось обновить пароль")
-		return
-	}
-	tx, err := a.db.Begin(r.Context())
-	if err != nil {
-		writeError(w, 500, "internal_error", "Не удалось обновить пароль")
-		return
-	}
-	defer tx.Rollback(r.Context())
-	var tokenID, userID string
-	err = tx.QueryRow(r.Context(), `SELECT id::text,user_id::text FROM auth_tokens WHERE token_hash=$1 AND purpose='password_reset' AND used_at IS NULL AND expires_at>now() FOR UPDATE`, tokenHash(input.Token)).Scan(&tokenID, &userID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeError(w, 400, "validation_failed", "Ссылка недействительна или истекла")
-		} else {
-			writeError(w, 500, "internal_error", "Не удалось обновить пароль")
-		}
-		return
-	}
-	_, err = tx.Exec(r.Context(), `UPDATE auth_tokens SET used_at=now() WHERE user_id=$1 AND purpose='password_reset' AND used_at IS NULL`, userID)
-	if err == nil {
-		_, err = tx.Exec(r.Context(), `INSERT INTO password_credentials(user_id,password_hash,changed_at) VALUES($1,$2,now()) ON CONFLICT(user_id) DO UPDATE SET password_hash=EXCLUDED.password_hash,changed_at=now()`, userID, newHash)
-	}
-	if err == nil {
-		_, err = tx.Exec(r.Context(), `UPDATE user_sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL`, userID)
-	}
-	if err != nil {
-		writeError(w, 500, "internal_error", "Не удалось обновить пароль")
-		return
-	}
-	if err := tx.Commit(r.Context()); err != nil {
-		writeError(w, 500, "internal_error", "Не удалось обновить пароль")
-		return
-	}
 	clearSessionCookie(w, strings.HasPrefix(a.cfg.PublicOrigin, "https://"))
 	w.WriteHeader(http.StatusNoContent)
 }

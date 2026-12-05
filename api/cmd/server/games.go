@@ -150,13 +150,78 @@ func (a *app) listParticipants(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 500, "internal_error", "Не удалось загрузить участников")
 			return
 		}
-		participants = append(participants, map[string]any{"id": id, "firstName": first, "lastName": last, "avatarUrl": avatarURL(kind, ref), "ready": ready})
+		participants = append(participants, map[string]any{"id": id, "firstName": first, "lastName": last, "avatarUrl": avatarURL(kind, ref), "ready": ready, "isMe": id == s.UserID})
 	}
 	if rows.Err() != nil {
 		writeError(w, 500, "internal_error", "Не удалось загрузить участников")
 		return
 	}
 	writeJSON(w, 200, map[string]any{"participants": participants})
+}
+
+func (a *app) leaveGame(w http.ResponseWriter, r *http.Request) {
+	s, ok := a.requireSession(w, r)
+	if !ok || !a.requireCSRF(w, r, s) {
+		return
+	}
+	gameID := r.PathValue("gameID")
+	if !validGameID(w, r, gameID) || !a.requireMember(w, r, gameID, s.UserID) {
+		return
+	}
+	if !a.removeGameMember(w, r, gameID, s.UserID, s.UserID, false) {
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *app) removeParticipant(w http.ResponseWriter, r *http.Request) {
+	s, ok := a.requireSession(w, r)
+	if !ok || !a.requireCSRF(w, r, s) {
+		return
+	}
+	gameID, participantID := r.PathValue("gameID"), r.PathValue("participantID")
+	if !validGameID(w, r, gameID) || !validUUID(participantID) || !a.requireCreator(w, r, gameID, s.UserID) {
+		return
+	}
+	if !a.removeGameMember(w, r, gameID, participantID, s.UserID, true) {
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *app) removeGameMember(w http.ResponseWriter, r *http.Request, gameID, participantID, actorID string, creatorAction bool) bool {
+	tx, err := a.db.Begin(r.Context())
+	if err != nil {
+		writeError(w, 500, "internal_error", "Не удалось изменить состав игры")
+		return false
+	}
+	defer tx.Rollback(r.Context())
+	var state, creator string
+	if err = tx.QueryRow(r.Context(), `SELECT state,creator_id::text FROM games WHERE id=$1 FOR UPDATE`, gameID).Scan(&state, &creator); err != nil {
+		writeError(w, 404, "not_found", "Игра не найдена")
+		return false
+	}
+	if state != "preparing" {
+		writeError(w, 409, "conflict", "Жеребьёвка уже проведена")
+		return false
+	}
+	if creator == participantID {
+		writeError(w, 400, "validation_failed", "Создатель не может покинуть игру")
+		return false
+	}
+	if !creatorAction && actorID != participantID {
+		writeError(w, 403, "forbidden", "Недопустимое действие")
+		return false
+	}
+	if _, err = tx.Exec(r.Context(), `DELETE FROM game_members WHERE game_id=$1 AND user_id=$2`, gameID, participantID); err != nil {
+		writeError(w, 500, "internal_error", "Не удалось изменить состав игры")
+		return false
+	}
+	if err = tx.Commit(r.Context()); err != nil {
+		writeError(w, 500, "internal_error", "Не удалось изменить состав игры")
+		return false
+	}
+	return true
 }
 
 func (a *app) getExclusions(w http.ResponseWriter, r *http.Request) {
@@ -583,20 +648,14 @@ func (a *app) drawGame(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, "draw_impossible", "С текущими исключениями нельзя распределить всех участников")
 		return
 	}
-	givers, recipients, outboxIDs := make([]string, 0, len(pairs)), make([]string, 0, len(pairs)), make([]string, 0, len(pairs))
+	givers, recipients := make([]string, 0, len(pairs)), make([]string, 0, len(pairs))
 	for giver, recipient := range pairs {
 		givers = append(givers, giver)
 		recipients = append(recipients, recipient)
-		outboxIDs = append(outboxIDs, newUUID())
 	}
 	if _, err := tx.Exec(r.Context(), `INSERT INTO assignments(game_id,giver_id,recipient_id)
 		SELECT $1,giver_id::uuid,recipient_id::uuid FROM unnest($2::text[],$3::text[]) AS pair(giver_id,recipient_id)`, gameID, givers, recipients); err != nil {
 		writeError(w, 500, "internal_error", "Не удалось сохранить результаты жеребьёвки")
-		return
-	}
-	if _, err := tx.Exec(r.Context(), `INSERT INTO mail_outbox(id,kind,user_id,game_id)
-		SELECT outbox_id::uuid,'draw_result',giver_id::uuid,$1 FROM unnest($2::text[],$3::text[]) AS pair(outbox_id,giver_id)`, gameID, outboxIDs, givers); err != nil {
-		writeError(w, 500, "internal_error", "Не удалось подготовить письма")
 		return
 	}
 	if _, err := tx.Exec(r.Context(), `UPDATE games SET state='drawn',drawn_at=now() WHERE id=$1`, gameID); err != nil {

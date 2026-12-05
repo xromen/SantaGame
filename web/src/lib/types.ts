@@ -1,7 +1,6 @@
 export type User = {
   id: string;
   email: string;
-  emailVerified: boolean;
   hasPassword: boolean;
   firstName: string | null;
   lastName: string | null;
@@ -28,6 +27,7 @@ export type Participant = {
   lastName: string | null;
   avatarUrl: string;
   ready: boolean;
+  isMe?: boolean;
 };
 
 export type Wishlist = {

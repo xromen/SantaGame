@@ -305,7 +305,6 @@ func TestDrawIsAtomicPrivateIdempotentAndHonorsMutualExclusions(t *testing.T) {
 	response := callAPI(t, a, http.MethodPost, "/api/games/"+gameID+"/draw", map[string]string{}, &creator, true, a.cfg.PublicOrigin)
 	requireStatus(t, response, http.StatusOK)
 	assertDBCount(t, a, `SELECT count(*) FROM assignments WHERE game_id=$1`, []any{gameID}, len(ids))
-	assertDBCount(t, a, `SELECT count(*) FROM mail_outbox WHERE game_id=$1 AND kind='draw_result'`, []any{gameID}, len(ids))
 	assertDBCount(t, a, `SELECT count(*) FROM games WHERE id=$1 AND state='drawn' AND drawn_at IS NOT NULL`, []any{gameID}, 1)
 	assertDBCount(t, a, `SELECT count(*) FROM game_invites WHERE game_id=$1 AND revoked_at IS NULL`, []any{gameID}, 0)
 	closedInvite := callAPI(t, a, http.MethodGet, "/api/invites/"+inviteToken, nil, nil, false, "")
@@ -371,7 +370,7 @@ func TestDrawIsAtomicPrivateIdempotentAndHonorsMutualExclusions(t *testing.T) {
 	}
 }
 
-func TestImpossibleDrawLeavesNoAssignmentsOrNotifications(t *testing.T) {
+func TestImpossibleDrawLeavesNoAssignments(t *testing.T) {
 	a := newIntegrationApp(t)
 	ids := []string{seedTestUser(t, a, "impossible-a@example.test", true), seedTestUser(t, a, "impossible-b@example.test", true), seedTestUser(t, a, "impossible-c@example.test", true)}
 	creator := testSessionFor(t, a, ids[0])
@@ -390,8 +389,32 @@ func TestImpossibleDrawLeavesNoAssignmentsOrNotifications(t *testing.T) {
 		t.Fatalf("unexpected impossible draw response: %s", draw.Body.String())
 	}
 	assertDBCount(t, a, `SELECT count(*) FROM assignments WHERE game_id=$1`, []any{gameID}, 0)
-	assertDBCount(t, a, `SELECT count(*) FROM mail_outbox WHERE game_id=$1 AND kind='draw_result'`, []any{gameID}, 0)
 	assertDBCount(t, a, `SELECT count(*) FROM games WHERE id=$1 AND state='preparing' AND drawn_at IS NULL`, []any{gameID}, 1)
+}
+
+func TestParticipantsCanLeaveAndCreatorCanKickBeforeDraw(t *testing.T) {
+	a := newIntegrationApp(t)
+	ids := []string{seedTestUser(t, a, "leave-creator@example.test", true), seedTestUser(t, a, "leave-guest@example.test", true), seedTestUser(t, a, "leave-outsider@example.test", true)}
+	creator, guest, outsider := testSessionFor(t, a, ids[0]), testSessionFor(t, a, ids[1]), testSessionFor(t, a, ids[2])
+	gameID := seedTestGame(t, a, ids[0], ids[:2], true)
+
+	selfKick := callAPI(t, a, http.MethodDelete, "/api/games/"+gameID+"/participants/me", nil, &creator, true, a.cfg.PublicOrigin)
+	requireStatus(t, selfKick, http.StatusForbidden)
+	guestKick := callAPI(t, a, http.MethodDelete, "/api/games/"+gameID+"/participants/"+ids[0], nil, &guest, true, a.cfg.PublicOrigin)
+	requireStatus(t, guestKick, http.StatusForbidden)
+	outsiderKick := callAPI(t, a, http.MethodDelete, "/api/games/"+gameID+"/participants/"+ids[1], nil, &outsider, true, a.cfg.PublicOrigin)
+	requireStatus(t, outsiderKick, http.StatusForbidden)
+
+	kick := callAPI(t, a, http.MethodDelete, "/api/games/"+gameID+"/participants/"+ids[1], nil, &creator, true, a.cfg.PublicOrigin)
+	requireStatus(t, kick, http.StatusNoContent)
+	assertDBCount(t, a, `SELECT count(*) FROM game_members WHERE game_id=$1 AND user_id=$2`, []any{gameID, ids[1]}, 0)
+	assertDBCount(t, a, `SELECT count(*) FROM wishlists WHERE game_id=$1 AND user_id=$2`, []any{gameID, ids[1]}, 0)
+
+	leaveGame := seedTestGame(t, a, ids[0], ids[:2], true)
+	leave := callAPI(t, a, http.MethodDelete, "/api/games/"+leaveGame+"/participants/me", nil, &guest, true, a.cfg.PublicOrigin)
+	requireStatus(t, leave, http.StatusNoContent)
+	assertDBCount(t, a, `SELECT count(*) FROM game_members WHERE game_id=$1 AND user_id=$2`, []any{leaveGame, ids[1]}, 0)
+	assertDBCount(t, a, `SELECT count(*) FROM wishlists WHERE game_id=$1 AND user_id=$2`, []any{leaveGame, ids[1]}, 0)
 }
 
 func TestDrawCryptoFailureRollsBackWithoutLeakingDetails(t *testing.T) {
@@ -408,23 +431,7 @@ func TestDrawCryptoFailureRollsBackWithoutLeakingDetails(t *testing.T) {
 		t.Fatalf("draw response leaked random source error: %s", response.Body.String())
 	}
 	assertDBCount(t, a, `SELECT count(*) FROM assignments WHERE game_id=$1`, []any{gameID}, 0)
-	assertDBCount(t, a, `SELECT count(*) FROM mail_outbox WHERE game_id=$1 AND kind='draw_result'`, []any{gameID}, 0)
 	assertDBCount(t, a, `SELECT count(*) FROM games WHERE id=$1 AND state='preparing'`, []any{gameID}, 1)
-}
-
-func TestDrawRollsBackAssignmentsWhenOutboxInsertFails(t *testing.T) {
-	a := newIntegrationApp(t)
-	ids := []string{seedTestUser(t, a, "outbox-a@example.test", true), seedTestUser(t, a, "outbox-b@example.test", true)}
-	creator := testSessionFor(t, a, ids[0])
-	gameID := seedTestGame(t, a, ids[0], ids, true)
-	if _, err := a.db.Exec(context.Background(), `INSERT INTO mail_outbox(id,kind,user_id,game_id) VALUES($1,'draw_result',$2,$3)`, newUUID(), ids[0], gameID); err != nil {
-		t.Fatal(err)
-	}
-	response := callAPI(t, a, http.MethodPost, "/api/games/"+gameID+"/draw", map[string]string{}, &creator, true, a.cfg.PublicOrigin)
-	requireStatus(t, response, http.StatusInternalServerError)
-	assertDBCount(t, a, `SELECT count(*) FROM assignments WHERE game_id=$1`, []any{gameID}, 0)
-	assertDBCount(t, a, `SELECT count(*) FROM mail_outbox WHERE game_id=$1 AND kind='draw_result'`, []any{gameID}, 1)
-	assertDBCount(t, a, `SELECT count(*) FROM games WHERE id=$1 AND state='preparing' AND drawn_at IS NULL`, []any{gameID}, 1)
 }
 
 func inviteTokenFromResponse(t *testing.T, response *httptest.ResponseRecorder) string {

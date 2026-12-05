@@ -51,11 +51,6 @@ func run() error {
 	}
 
 	app := newApp(cfg, pool)
-	mailCtx, stopMail := context.WithCancel(context.Background())
-	if cfg.SMTPHost != "" {
-		go app.runMailWorker(mailCtx)
-	}
-	defer stopMail()
 
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
@@ -92,11 +87,6 @@ func loadConfig() (config, error) {
 		DatabaseURL:    env("DATABASE_URL", "postgres://santa:santa-local-only@localhost:5432/santa?sslmode=disable"),
 		UploadDir:      env("UPLOAD_DIR", filepath.Join("data", "uploads")),
 		MigrationsDir:  env("MIGRATIONS_DIR", "migrations"),
-		SMTPHost:       env("SMTP_HOST", ""),
-		SMTPPort:       env("SMTP_PORT", "1025"),
-		SMTPFrom:       env("SMTP_FROM", "no-reply@localhost"),
-		SMTPUsername:   env("SMTP_USERNAME", ""),
-		SMTPPassword:   env("SMTP_PASSWORD", ""),
 		GoogleClientID: env("GOOGLE_CLIENT_ID", ""),
 		GoogleSecret:   env("GOOGLE_CLIENT_SECRET", ""),
 		YandexClientID: env("YANDEX_CLIENT_ID", ""),

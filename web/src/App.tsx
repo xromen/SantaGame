@@ -291,7 +291,7 @@ function AuthPage({
       </>}
       <label htmlFor="email">Электронная почта</label>
       <input id="email" name="email" type="email" autoComplete="email" placeholder="you@example.com" maxLength={254} required />
-      <div className="label-row"><label htmlFor="password">Пароль</label>{!isRegister && <Link className="text-link" to={`/forgot-password?returnTo=${encodeURIComponent(returnTo)}`}>Забыли пароль?</Link>}</div>
+      <label htmlFor="password">Пароль</label>
       <input id="password" name="password" type="password" autoComplete={isRegister ? 'new-password' : 'current-password'} minLength={isRegister ? 6 : undefined} required />
       {isRegister && <p className="field-hint">Не менее 6 символов.</p>}
       {isRegister && <>
@@ -490,6 +490,7 @@ function WishlistPage({ game, csrfToken, onSaved }: { game: Game; csrfToken: str
 }
 
 function ParticipantsPage({ game, csrfToken, onDraw }: { game: Game; csrfToken: string; onDraw: () => void }) {
+  const navigate = useContext(NavigationContext);
   const canManage = game.isCreator === true && game.state === 'preparing';
   const [participants, setParticipants] = useState<Participant[] | null>(null);
   const [pairs, setPairs] = useState<Exclusion[]>([]);
@@ -518,18 +519,24 @@ function ParticipantsPage({ game, csrfToken, onDraw }: { game: Game; csrfToken: 
   }, [game.id, retry, canManage]);
 
   const pairKey = (a: string, b: string) => [a, b].sort().join('::');
-  function togglePair(a: string, b: string, checked: boolean) {
-    const key = pairKey(a, b);
-    setPairs((current) => {
-      const next = current.filter((pair) => pairKey(pair.participantAId, pair.participantBId) !== key);
-      if (checked) next.push({ participantAId: [a, b].sort()[0], participantBId: [a, b].sort()[1] });
-      return next;
-    });
+  function updatePair(index: number, side: 'participantAId' | 'participantBId', value: string) {
+    setPairs((current) => current.map((pair, row) => row === index ? { ...pair, [side]: value } : pair));
+  }
+  async function changeMembership(participantId?: string) {
+    if (!window.confirm(participantId ? 'Удалить участника из игры?' : 'Выйти из игры?')) return;
+    setBusy(true); setError('');
+    try {
+      await api<void>(participantId ? `/games/${encodeURIComponent(game.id)}/participants/${encodeURIComponent(participantId)}` : `/games/${encodeURIComponent(game.id)}/participants/me`, { method: 'DELETE', csrfToken });
+      if (!participantId) navigate('/');
+      else setRetry((value) => value + 1);
+    } catch (reason) { setError(errorMessage(reason)); } finally { setBusy(false); }
   }
   async function savePairs() {
     setBusy(true); setError(''); setNotice('');
     try {
-      await api<void>(`/games/${encodeURIComponent(game.id)}/exclusions`, { method: 'PUT', csrfToken, body: { pairs } });
+      const validPairs = pairs.filter((pair) => pair.participantAId && pair.participantBId && pair.participantAId !== pair.participantBId).filter((pair, index, all) => all.findIndex((other) => pairKey(other.participantAId, other.participantBId) === pairKey(pair.participantAId, pair.participantBId)) === index);
+      await api<void>(`/games/${encodeURIComponent(game.id)}/exclusions`, { method: 'PUT', csrfToken, body: { pairs: validPairs } });
+      setPairs(validPairs);
       setNotice('Исключения сохранены и действуют в обе стороны.');
     } catch (reason) { setError(errorMessage(reason)); } finally { setBusy(false); }
   }
@@ -569,16 +576,18 @@ function ParticipantsPage({ game, csrfToken, onDraw }: { game: Game; csrfToken: 
       <div className="panel-heading"><div><h2>Участники</h2><p>Состав игры виден всем. Вишлисты здесь не показываются.</p></div>{participants && <span className="badge badge-neutral">{participants.filter((person) => person.ready).length} из {participants.length} готовы</span>}</div>
       {participants === null && !error && <Loading label="Загружаем участников…" />}
       {participants?.length === 0 && <EmptyState title="Пока никто не присоединился">Поделитесь ссылкой-приглашением с друзьями.</EmptyState>}
-      {!!participants?.length && <ul className="participant-list">{participants.map((person) => <li key={person.id}><img src={person.avatarUrl} alt="" /><span><strong>{person.firstName || ''} {person.lastName || ''}</strong><small>{person.ready ? 'Профиль и вишлист заполнены' : 'Ожидаем профиль и вишлист'}</small></span><span className={`badge ${person.ready ? 'badge-ready' : 'badge-wait'}`}>{person.ready ? 'Готов' : 'Ожидает'}</span></li>)}</ul>}
+      {!!participants?.length && <ul className="participant-list">{participants.map((person) => <li key={person.id}><img src={person.avatarUrl} alt="" /><span><strong>{person.firstName || ''} {person.lastName || ''}</strong><small>{person.ready ? 'Профиль и вишлист заполнены' : 'Ожидаем профиль и вишлист'}</small></span><span className={`badge ${person.ready ? 'badge-ready' : 'badge-wait'}`}>{person.ready ? 'Готов' : 'Ожидает'}</span>{canManage && !person.isMe && <Button className="button-outline" onClick={() => changeMembership(person.id)} disabled={busy}>Выгнать</Button>}</li>)}</ul>}
+      {!game.isCreator && game.state === 'preparing' && <Button className="button-outline" onClick={() => changeMembership()} disabled={busy}>Выйти из игры</Button>}
     </section>
     {canManage && !!participants?.length && <section className="panel" id="manage">
       <div className="panel-heading"><div><h2>Взаимные исключения</h2><p>Отметьте пары, которые не должны дарить друг другу. Правило сработает в обе стороны.</p></div></div>
       {!exclusionsLoaded && !error && <Loading label="Загружаем исключения…" />}
-      {exclusionsLoaded && participants.length < 2 ? <p className="muted">Добавьте ещё одного участника, чтобы настроить пары.</p> : exclusionsLoaded && <div className="pair-grid">{participants.flatMap((left, index) => participants.slice(index + 1).map((right) => {
-        const checked = pairs.some((pair) => pairKey(pair.participantAId, pair.participantBId) === pairKey(left.id, right.id));
-        const id = `pair-${index}-${right.id}`;
-        return <label className="pair-option" key={id} htmlFor={id}><input id={id} type="checkbox" checked={checked} onChange={(event) => togglePair(left.id, right.id, event.target.checked)} /><img src={left.avatarUrl} alt="" /><span>{left.firstName || ''} {left.lastName || ''}</span><span className="two-way" aria-label="взаимно">↔</span><img src={right.avatarUrl} alt="" /><span>{right.firstName || ''} {right.lastName || ''}</span></label>;
-      }))}</div>}
+      {exclusionsLoaded && participants.length < 2 ? <p className="muted">Добавьте ещё одного участника, чтобы настроить пары.</p> : exclusionsLoaded && <div className="pair-grid">{pairs.map((pair, index) => <div className="pair-option" key={index}>
+        <select aria-label={`Первый участник, исключение ${index + 1}`} value={pair.participantAId} onChange={(event) => updatePair(index, 'participantAId', event.target.value)}><option value="">Выберите участника</option>{participants.map((person) => <option key={person.id} value={person.id} disabled={person.id === pair.participantBId}>{person.firstName} {person.lastName}</option>)}</select>
+        <span className="two-way" aria-label="взаимно">↔</span>
+        <select aria-label={`Второй участник, исключение ${index + 1}`} value={pair.participantBId} onChange={(event) => updatePair(index, 'participantBId', event.target.value)}><option value="">Выберите участника</option>{participants.map((person) => <option key={person.id} value={person.id} disabled={person.id === pair.participantAId}>{person.firstName} {person.lastName}</option>)}</select>
+        <Button className="button-outline" onClick={() => setPairs((current) => current.filter((_, row) => row !== index))}>Удалить</Button>
+      </div>)}<Button className="button-outline" onClick={() => setPairs((current) => [...current, { participantAId: '', participantBId: '' }])}>Добавить исключение</Button></div>}
       {exclusionsLoaded && participants.length > 1 && <Button className="button-outline" onClick={savePairs} disabled={busy}>{busy ? 'Сохраняем…' : 'Сохранить исключения'}</Button>}
     </section>}
     {canManage && <section className="panel draw-block"><div><h2>Провести жеребьёвку</h2><p>После старта состав и пожелания будут закрыты для изменений.</p></div><Button className="button-primary" onClick={draw} disabled={drawBusy || !participants || participants.length < 2 || participants.some((person) => !person.ready)}>{drawBusy ? 'Проводим…' : 'Начать жеребьёвку'}</Button></section>}
@@ -682,7 +691,7 @@ function ProfilePage({ user, csrfToken, onUserChange, onCsrfChange }: { user: Us
         <form className="panel form-stack" onSubmit={saveProfile}><h2>О себе</h2>
           <div className="two-col form-grid"><div><label htmlFor="profile-first">Имя</label><input id="profile-first" name="firstName" value={profile.firstName ?? ''} onChange={(event) => setProfile({ ...profile, firstName: event.target.value })} maxLength={100} required /></div><div><label htmlFor="profile-last">Фамилия</label><input id="profile-last" name="lastName" value={profile.lastName ?? ''} onChange={(event) => setProfile({ ...profile, lastName: event.target.value })} maxLength={100} required /></div>
             <div><label htmlFor="profile-gender">Пол</label><select id="profile-gender" name="gender" value={profile.gender ?? 'unspecified'} onChange={(event) => setProfile({ ...profile, gender: event.target.value as User['gender'] })} required><option value="male">Мужской</option><option value="female">Женский</option><option value="unspecified">Не указывать</option></select></div><div><label htmlFor="profile-birth">Дата рождения</label><input id="profile-birth" name="birthDate" type="date" value={profile.birthDate ?? ''} onChange={(event) => setProfile({ ...profile, birthDate: event.target.value })} max={new Date().toISOString().slice(0, 10)} required /></div>
-          </div><p className="field-hint">Email: {profile.email}{profile.emailVerified ? ' · подтверждён' : ''}</p>
+          </div><p className="field-hint">Email: {profile.email}</p>
           {error && <Notice error>{error}</Notice>}{notice && <Notice>{notice}</Notice>}
           <Button className="button-primary" type="submit" disabled={busy}>{busy ? 'Сохраняем…' : 'Сохранить профиль'}</Button>
         </form>
@@ -691,47 +700,6 @@ function ProfilePage({ user, csrfToken, onUserChange, onCsrfChange }: { user: Us
       </div>
     </div>
   </>;
-}
-
-function ForgotPassword({ returnTo }: { returnTo: string }) {
-  const [busy, setBusy] = useState(false);
-  const [sent, setSent] = useState(false);
-  const [error, setError] = useState('');
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setBusy(true); setError('');
-    try {
-      await api<{ message: string }>('/auth/password/reset-requests', { method: 'POST', body: { email: new FormData(event.currentTarget).get('email') } });
-      setSent(true);
-    } catch (reason) { setError(errorMessage(reason)); } finally { setBusy(false); }
-  }
-  return <section className="content-narrow"><Link className="back-link" to={authLink('login', returnTo)}>← Вернуться ко входу</Link><p className="eyebrow">ВОССТАНОВЛЕНИЕ ДОСТУПА</p><h1>Сбросить пароль</h1><p className="lead">Укажите почту — отправим ссылку для создания нового пароля.</p>
-    {sent ? <Notice>Если аккаунт существует, письмо уже отправлено. Проверьте папку «Спам».</Notice> : <form className="form-card form-stack" onSubmit={submit}><label htmlFor="reset-email">Электронная почта</label><input id="reset-email" name="email" type="email" autoComplete="email" required />{error && <Notice error>{error}</Notice>}<Button className="button-primary" type="submit" disabled={busy}>{busy ? 'Отправляем…' : 'Отправить ссылку'}</Button></form>}
-  </section>;
-}
-
-function ResetPassword() {
-  const [token] = useState(() => new URLSearchParams(window.location.search).get('token') || '');
-  const [busy, setBusy] = useState(false);
-  const [done, setDone] = useState(false);
-  const [error, setError] = useState('');
-  useEffect(() => {
-    if (window.location.search) window.history.replaceState({}, '', '/reset-password');
-  }, []);
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setError('');
-    const data = new FormData(event.currentTarget);
-    const validation = passwordValidationMessage(data.get('password'));
-    if (validation) { setError(validation); return; }
-    setBusy(true);
-    try {
-      const password = data.get('password');
-      await api<void>('/auth/password/resets', { method: 'POST', body: { token, newPassword: password } });
-      setDone(true);
-    } catch (reason) { setError(errorMessage(reason)); } finally { setBusy(false); }
-  }
-  return <section className="content-narrow"><p className="eyebrow">НОВЫЙ ПАРОЛЬ</p><h1>Восстановить доступ</h1>
-    {done ? <><Notice>Пароль изменён. Теперь можно войти в аккаунт.</Notice><Link className="button button-primary" to={readConfirmedInvite() ? authLink('login', '/invite') : '/login'}>Войти</Link></> : !token ? <Notice error>В ссылке нет токена сброса. Запросите новую ссылку.</Notice> : <form className="form-card form-stack" onSubmit={submit}><label htmlFor="reset-new-password">Новый пароль</label><input id="reset-new-password" name="password" type="password" autoComplete="new-password" minLength={6} required /><p className="field-hint">Не менее 6 символов.</p>{error && <Notice error>{error}</Notice>}<Button className="button-primary" type="submit" disabled={busy}>{busy ? 'Сохраняем…' : 'Сохранить новый пароль'}</Button></form>}
-  </section>;
 }
 
 function InvitePage({ token, user, csrfToken, onJoined, onDeclined }: { token: string; user: User | null; csrfToken: string; onJoined: (game: Game) => void; onDeclined: () => void }) {
@@ -854,15 +822,13 @@ function App() {
   }, [isAuthPath, user, returnTo, navigate]);
 
   if (sessionLoading) return <main className="standalone"><Loading label="Проверяем сессию…" /></main>;
-  if (sessionError && !user && !isAuthPath && path !== '/reset-password' && path !== '/forgot-password' && !path.startsWith('/invite')) return <main className="standalone"><div className="content-narrow"><Notice error>{sessionError}</Notice><Button className="button-outline" onClick={() => window.location.reload()}>Повторить</Button></div></main>;
+  if (sessionError && !user && !isAuthPath && !path.startsWith('/invite')) return <main className="standalone"><div className="content-narrow"><Notice error>{sessionError}</Notice><Button className="button-outline" onClick={() => window.location.reload()}>Повторить</Button></div></main>;
 
   let page: React.ReactNode;
   if (isAuthPath) {
     if (user) page = <Loading label="Открываем игру…" />;
     else page = <AuthPage mode={path === '/register' ? 'register' : 'login'} returnTo={returnTo} onAuthenticated={afterAuth} hasConfirmedInvite={hasConfirmedInvite} onCancelInvite={cancelInvite} />;
-  } else if (path === '/forgot-password') page = <ForgotPassword returnTo={returnTo} />;
-  else if (path === '/reset-password') page = <ResetPassword />;
-  else if (path === '/invite' || path.startsWith('/invite/')) page = <InvitePage key={inviteUrlToken} token={inviteUrlToken} user={user} csrfToken={csrfToken} onJoined={joined} onDeclined={cancelInvite} />;
+  } else if (path === '/invite' || path.startsWith('/invite/')) page = <InvitePage key={inviteUrlToken} token={inviteUrlToken} user={user} csrfToken={csrfToken} onJoined={joined} onDeclined={cancelInvite} />;
   else if (!user && (path.startsWith('/games/') || path === '/profile' || path === '/create-game')) page = <AuthPage mode="login" returnTo={location} onAuthenticated={afterAuth} hasConfirmedInvite={false} onCancelInvite={cancelInvite} />;
   else if (path === '/profile' && user) page = <ProfilePage user={user} csrfToken={csrfToken} onUserChange={setUser} onCsrfChange={setCsrfToken} />;
   else if (path === '/create-game' && user) page = <CreateGame csrfToken={csrfToken} />;

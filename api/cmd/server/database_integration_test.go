@@ -2,16 +2,68 @@ package main
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
+
+func TestMailRemovalMigrationDropsLegacyMailDataAndPreservesGameData(t *testing.T) {
+	_, file, _, _ := runtime.Caller(0)
+	migrationsDir := filepath.Join(filepath.Dir(file), "..", "..", "migrations")
+	initSQL, err := os.ReadFile(filepath.Join(migrationsDir, "001_init.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyMigrationsDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(legacyMigrationsDir, "001_init.sql"), initSQL, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := newIntegrationAppWithMigrations(t, legacyMigrationsDir)
+	userID := seedTestUser(t, a, "legacy@example.test", true)
+	otherID := seedTestUser(t, a, "legacy-other@example.test", true)
+	gameID := seedTestGame(t, a, userID, []string{userID, otherID}, true)
+	if _, err := a.db.Exec(context.Background(), `INSERT INTO auth_tokens(id,user_id,purpose,token_hash,expires_at) VALUES($1,$2,'password_reset',$3,now()+interval '1 hour')`, newUUID(), userID, tokenHash("legacy reset token")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec(context.Background(), `INSERT INTO mail_outbox(id,kind,user_id) VALUES($1,'welcome',$2)`, newUUID(), userID); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := applyMigrations(context.Background(), a.db, migrationsDir); err != nil {
+		t.Fatalf("apply mail removal migration: %v", err)
+	}
+	assertDBCount(t, a, `SELECT count(*) FROM users WHERE id=$1`, []any{userID}, 1)
+	assertDBCount(t, a, `SELECT count(*) FROM games WHERE id=$1 AND state='preparing'`, []any{gameID}, 1)
+	assertDBCount(t, a, `SELECT count(*) FROM game_members WHERE game_id=$1`, []any{gameID}, 2)
+	assertDBCount(t, a, `SELECT count(*) FROM schema_migrations`, nil, 2)
+	for _, table := range []string{"auth_tokens", "mail_outbox"} {
+		var exists bool
+		if err := a.db.QueryRow(context.Background(), `SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=current_schema() AND table_name=$1)`, table).Scan(&exists); err != nil {
+			t.Fatalf("check removed table %q: %v", table, err)
+		}
+		if exists {
+			t.Errorf("mail-related table %q still exists after migration", table)
+		}
+	}
+}
 
 func TestMigrationsAreRepeatableAndEnforceCoreConstraints(t *testing.T) {
 	a := newIntegrationApp(t)
 	if err := applyMigrations(context.Background(), a.db, a.cfg.MigrationsDir); err != nil {
 		t.Fatalf("second migration run failed: %v", err)
 	}
-	assertDBCount(t, a, `SELECT count(*) FROM schema_migrations`, nil, 1)
+	assertDBCount(t, a, `SELECT count(*) FROM schema_migrations`, nil, 2)
+	for _, table := range []string{"auth_tokens", "mail_outbox"} {
+		var exists bool
+		if err := a.db.QueryRow(context.Background(), `SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=current_schema() AND table_name=$1)`, table).Scan(&exists); err != nil {
+			t.Fatalf("check removed table %q: %v", table, err)
+		}
+		if exists {
+			t.Errorf("mail-related table %q still exists after migrations", table)
+		}
+	}
 
 	alice := seedTestUser(t, a, "alice@example.test", true)
 	bob := seedTestUser(t, a, "bob@example.test", true)
@@ -48,14 +100,6 @@ func TestMigrationsAreRepeatableAndEnforceCoreConstraints(t *testing.T) {
 	}
 	if _, err := a.db.Exec(context.Background(), `INSERT INTO game_exclusions(game_id,participant_low_id,participant_high_id) VALUES($1,$2,$2)`, gameID, bob); err == nil {
 		t.Fatal("game_exclusions check accepted a self-exclusion")
-	} else {
-		expectConstraintViolation(t, err)
-	}
-	if _, err := a.db.Exec(context.Background(), `INSERT INTO mail_outbox(id,kind,user_id) VALUES($1,'welcome',$2)`, newUUID(), alice); err != nil {
-		t.Fatalf("insert first welcome message: %v", err)
-	}
-	if _, err := a.db.Exec(context.Background(), `INSERT INTO mail_outbox(id,kind,user_id) VALUES($1,'welcome',$2)`, newUUID(), alice); err == nil {
-		t.Fatal("mail_outbox accepted a duplicate welcome message")
 	} else {
 		expectConstraintViolation(t, err)
 	}

@@ -243,9 +243,6 @@ func (a *app) completeOAuthLogin(ctx context.Context, provider string, identity 
 			return "", "", "", err
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO oauth_identities(id,user_id,provider,provider_subject) VALUES($1,$2,$3,$4)`, newUUID(), userID, provider, identity.Subject)
-		if err == nil {
-			_, err = tx.Exec(ctx, `INSERT INTO mail_outbox(id,kind,user_id) VALUES($1,'welcome',$2)`, newUUID(), userID)
-		}
 		if err != nil {
 			return "", "", "", err
 		}
