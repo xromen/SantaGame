@@ -491,13 +491,32 @@ function WishlistPage({ game, csrfToken, onSaved }: { game: Game; csrfToken: str
 
 function ParticipantPicker({ label, participants, value, excludedId, onChange }: { label: string; participants: Participant[]; value: string; excludedId: string; onChange: (id: string) => void }) {
   const [open, setOpen] = useState(false);
+  const pickerRef = useRef<HTMLDetailsElement>(null);
   const selected = participants.find((person) => person.id === value);
-  return <details className="participant-picker" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
-    <summary className="participant-picker-trigger" aria-label={label} aria-haspopup="listbox" aria-expanded={open}>
+  const closeIfFocusLeaves = (event: React.FocusEvent) => {
+    if (!pickerRef.current?.contains(event.relatedTarget as Node | null)) {
+      if (pickerRef.current) pickerRef.current.open = false;
+      setOpen(false);
+    }
+  };
+  useEffect(() => {
+    if (!open) return;
+    const closeWhenFocusLeaves = (event: FocusEvent) => {
+      const nextTarget = event.relatedTarget;
+      if (!(nextTarget instanceof Node) || !pickerRef.current?.contains(nextTarget)) {
+        if (pickerRef.current) pickerRef.current.open = false;
+        setOpen(false);
+      }
+    };
+    document.addEventListener('focusout', closeWhenFocusLeaves);
+    return () => document.removeEventListener('focusout', closeWhenFocusLeaves);
+  }, [open]);
+  return <details ref={pickerRef} className="participant-picker" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary className="participant-picker-trigger" aria-label={label} aria-haspopup="listbox" aria-expanded={open} onBlur={closeIfFocusLeaves}>
       {selected ? <><img src={selected.avatarUrl} alt="" /><span>{selected.firstName} {selected.lastName}</span></> : <span className="participant-picker-placeholder">Выберите участника</span>}
       <span className="participant-picker-chevron" aria-hidden="true">⌄</span>
     </summary>
-    <div className="participant-picker-options" role="listbox" aria-label={label}>
+    <div className="participant-picker-options" role="listbox" aria-label={label} onBlur={closeIfFocusLeaves}>
       {participants.map((person) => <button type="button" role="option" aria-selected={person.id === value} key={person.id} disabled={person.id === excludedId} onClick={() => { onChange(person.id); setOpen(false); }}>
         <img src={person.avatarUrl} alt="" /><span>{person.firstName} {person.lastName}</span>{person.id === value && <span aria-hidden="true">✓</span>}
       </button>)}
