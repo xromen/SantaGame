@@ -37,7 +37,7 @@ func TestMailRemovalMigrationDropsLegacyMailDataAndPreservesGameData(t *testing.
 	assertDBCount(t, a, `SELECT count(*) FROM users WHERE id=$1`, []any{userID}, 1)
 	assertDBCount(t, a, `SELECT count(*) FROM games WHERE id=$1 AND state='preparing'`, []any{gameID}, 1)
 	assertDBCount(t, a, `SELECT count(*) FROM game_members WHERE game_id=$1`, []any{gameID}, 2)
-	assertDBCount(t, a, `SELECT count(*) FROM schema_migrations`, nil, 4)
+	assertDBCount(t, a, `SELECT count(*) FROM schema_migrations`, nil, 5)
 	for _, table := range []string{"mail_outbox"} {
 		var exists bool
 		if err := a.db.QueryRow(context.Background(), `SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=current_schema() AND table_name=$1)`, table).Scan(&exists); err != nil {
@@ -62,7 +62,7 @@ func TestMigrationsAreRepeatableAndEnforceCoreConstraints(t *testing.T) {
 	if err := applyMigrations(context.Background(), a.db, a.cfg.MigrationsDir); err != nil {
 		t.Fatalf("second migration run failed: %v", err)
 	}
-	assertDBCount(t, a, `SELECT count(*) FROM schema_migrations`, nil, 4)
+	assertDBCount(t, a, `SELECT count(*) FROM schema_migrations`, nil, 5)
 	for _, table := range []string{"mail_outbox"} {
 		var exists bool
 		if err := a.db.QueryRow(context.Background(), `SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=current_schema() AND table_name=$1)`, table).Scan(&exists); err != nil {
