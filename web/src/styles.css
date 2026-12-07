@@ -226,6 +226,40 @@ input::placeholder, textarea::placeholder { color: #9a9da4; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 
+.admin-page { max-width: 1120px; margin: 10px auto 40px; }
+.admin-heading { display: flex; align-items: end; justify-content: space-between; gap: 18px; margin: 22px 0; }
+.admin-heading h1 { margin: 0; }
+.admin-tabs { display: flex; gap: 8px; }
+.admin-tabs a { padding: 9px 13px; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); text-decoration: none; }
+.admin-tabs a:hover { background: #fff0ef; }
+.admin-search { display: grid; gap: 7px; max-width: 480px; margin: 18px 0; }
+.admin-list { display: grid; gap: 9px; margin-top: 16px; }
+.admin-row { display: flex; align-items: center; gap: 14px; min-width: 0; padding: 13px; border: 1px solid var(--line); border-radius: 14px; background: #fff; }
+.admin-row > img, .admin-row > .game-icon { width: 48px; height: 48px; flex: 0 0 48px; border-radius: 50%; object-fit: cover; }
+.admin-row-main { display: grid; flex: 1; min-width: 0; gap: 4px; }
+.admin-row-main a { color: var(--ink); text-decoration: none; }
+.admin-row-main span, .admin-row-meta { overflow-wrap: anywhere; color: var(--muted); font-size: 13px; }
+.admin-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+.admin-columns > * { min-width: 0; }
+.admin-card { padding: 22px; border: 1px solid var(--line); border-radius: 16px; background: #fff; }
+.admin-card h2, .form-card h2 { margin: 0; font-size: 20px; }
+.admin-divider { height: 1px; margin: 9px 0; background: var(--line); }
+.admin-game-detail { display: grid; gap: 8px; margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
+.admin-game-detail h3, .admin-game-detail h4, .admin-game-detail p { margin: 0; }
+.admin-game-detail h3 a { color: var(--ink); }
+.admin-game-detail p { color: #535861; white-space: pre-wrap; overflow-wrap: anywhere; }
+.admin-game-detail .badge { justify-self: start; }
+
+@media (max-width: 760px) {
+  .admin-heading { align-items: flex-start; flex-direction: column; }
+  .admin-columns { grid-template-columns: 1fr; }
+  .admin-row { align-items: flex-start; flex-wrap: wrap; }
+  .admin-row-main { flex-basis: calc(100% - 70px); }
+  .admin-row .badge { margin-left: 60px; }
+  .admin-row-meta { margin-left: 60px; }
+  .admin-row .button { width: 100%; }
+}
+
 @media (max-width: 1050px) {
   .sidebar { width: 218px; padding-right: 14px; padding-left: 14px; }
   main { margin-left: 218px; padding-right: 26px; padding-left: 26px; }

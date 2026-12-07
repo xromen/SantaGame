@@ -3,6 +3,7 @@ import { expect, test, type Page } from '@playwright/test';
 type MockUser = {
   id: string;
   email: string;
+  role: 'user' | 'admin';
   hasPassword: boolean;
   firstName: string | null;
   lastName: string | null;
@@ -18,7 +19,7 @@ type ApiCall = { path: string; method: string; body?: Record<string, unknown>; m
 type Reply = { status?: number; body?: unknown };
 
 const user: MockUser = {
-  id: 'user-1', email: 'anya@example.com', hasPassword: true,
+  id: 'user-1', email: 'anya@example.com', role: 'user', hasPassword: true,
   firstName: 'Аня', lastName: 'Снегова', gender: 'female', birthDate: '1994-02-10',
   avatarUrl: '/avatars/female-01.png', profileComplete: true,
 };
@@ -43,6 +44,11 @@ type MockState = {
   drawImpossible?: boolean;
   inviteActive?: boolean;
   photoUploadFailures?: number;
+  adminUsers?: Array<MockUser & { createdAt: string }>;
+  adminUserDetails?: Record<string, { user: MockUser; adminCount: number; games: Array<{ game: MockGame; wishlist: { wants: string; avoids: string; confirmed: boolean }; recipient: { id: string; firstName: string; lastName: string } | null }> }>;
+  adminGames?: Array<{ id: string; name: string; state: 'preparing' | 'drawn'; creator: { id: string; name: string }; memberCount: number; createdAt: string }>;
+  adminGameDetails?: Record<string, { game: MockGame; creatorId: string; participants: Array<{ id: string; email: string; firstName: string; lastName: string; avatarUrl: string; isCreator: boolean; ready: boolean; canRemove: boolean }> }>;
+  resetTokenUsed?: boolean;
 };
 
 async function installApi(page: Page, initial: MockState = {}) {
@@ -61,6 +67,11 @@ async function installApi(page: Page, initial: MockState = {}) {
     drawImpossible: initial.drawImpossible ?? false,
     inviteActive: initial.inviteActive ?? false,
     photoUploadFailures: initial.photoUploadFailures ?? 0,
+    adminUsers: initial.adminUsers ?? [],
+    adminUserDetails: initial.adminUserDetails ?? {},
+    adminGames: initial.adminGames ?? [],
+    adminGameDetails: initial.adminGameDetails ?? {},
+    resetTokenUsed: initial.resetTokenUsed ?? false,
   };
   const calls: ApiCall[] = [];
 
@@ -99,6 +110,49 @@ async function installApi(page: Page, initial: MockState = {}) {
     } else if (method === 'POST' && path === '/api/auth/password') {
       if (state.user) state.user = { ...state.user, hasPassword: true };
       response = reply(204);
+    } else if (method === 'GET' && path === '/api/admin/users') {
+      response = reply(200, { users: state.adminUsers });
+    } else if (method === 'GET' && /^\/api\/admin\/users\/[^/]+$/.test(path)) {
+      const id = path.split('/').pop()!;
+      response = state.adminUserDetails[id] ? reply(200, state.adminUserDetails[id]) : reply(404, { error: { code: 'not_found', message: 'Not found' } });
+    } else if (method === 'PATCH' && /^\/api\/admin\/users\/[^/]+$/.test(path)) {
+      const id = path.split('/').pop()!;
+      const details = state.adminUserDetails[id];
+      if (details) {
+        details.user = { ...details.user, ...body };
+        response = reply(200, { user: details.user });
+      }
+    } else if (method === 'PUT' && /^\/api\/admin\/users\/[^/]+\/role$/.test(path)) {
+      const id = path.split('/')[4];
+      const role = String(body?.role);
+      const details = state.adminUserDetails[id];
+      if (details && (role === 'admin' || role === 'user')) {
+        details.user = { ...details.user, role };
+        details.adminCount += role === 'admin' ? 1 : -1;
+        response = reply(200, { id, role });
+      }
+    } else if (method === 'POST' && /^\/api\/admin\/users\/[^/]+\/password\/reset$/.test(path)) {
+      state.resetTokenUsed = false;
+      response = reply(200, { token: 'one-time-reset-token', expiresAt: '2026-12-07T12:15:00Z' });
+    } else if (method === 'POST' && path === '/api/auth/password/reset') {
+      if (state.resetTokenUsed) {
+        response = reply(400, { error: { code: 'invalid_token', message: 'Reset token already used' } });
+      } else {
+        state.resetTokenUsed = true;
+        response = reply(204);
+      }
+    } else if (method === 'GET' && path === '/api/admin/games') {
+      response = reply(200, { games: state.adminGames });
+    } else if (method === 'GET' && /^\/api\/admin\/games\/[^/]+$/.test(path)) {
+      const id = path.split('/').pop()!;
+      response = state.adminGameDetails[id] ? reply(200, state.adminGameDetails[id]) : reply(404, { error: { code: 'not_found', message: 'Not found' } });
+    } else if (method === 'DELETE' && /^\/api\/admin\/games\/[^/]+\/participants\/[^/]+$/.test(path)) {
+      const parts = path.split('/');
+      const details = state.adminGameDetails[parts[4]];
+      if (details) {
+        details.participants = details.participants.filter((participant) => participant.id !== parts[6]);
+        response = reply(204);
+      }
     } else if (method === 'GET' && path === '/api/games') {
       response = reply(200, { games: state.games.map((item) => ({ ...item, memberCount: state.participants.length, myReady: state.wishlist.confirmed && state.user?.profileComplete === true, isCreator: state.isCreator })) });
     } else if (method === 'POST' && path === '/api/games') {
@@ -329,7 +383,7 @@ test('отказ от инвайта не вступает в игру', async (
   expect(calls.filter((call) => call.path.endsWith('/accept'))).toHaveLength(0);
 });
 
-test('авторизованный пользователь тоже подтверждает приглашение перед вступлением', async ({ page }) => {
+test('авторизованный пользователь не из игры подтверждает приглашение перед вступлением', async ({ page }) => {
   const { calls } = await installApi(page, { user });
   await page.goto('/invite/invite-secret');
   await expect(page.getByRole('button', { name: 'Да, присоединиться' })).toBeVisible();
@@ -339,6 +393,16 @@ test('авторизованный пользователь тоже подтв�
   await expect(page.getByRole('heading', { name: 'Что подарить?' })).toBeVisible();
   await expect(page).toHaveURL(/\/games\/game-1\/wishlist$/);
   expect(calls.filter((call) => call.path.endsWith('/accept'))).toHaveLength(1);
+});
+
+test('участник игры по приглашению сразу открывает страницу игры', async ({ page }) => {
+  const { calls } = await installApi(page, { user, games: [game] });
+  await page.goto('/invite/invite-secret');
+
+  await expect(page).toHaveURL(/\/games\/game-1$/);
+  await expect(page.getByRole('heading', { name: 'Игра друзей' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Да, присоединиться' })).toHaveCount(0);
+  expect(calls.filter((call) => call.path.endsWith('/accept'))).toHaveLength(0);
 });
 
 test('регистрация по подтверждённому приглашению вступает и открывает wishlist', async ({ page }) => {
@@ -584,18 +648,140 @@ test('профиль редактируется, принимает аватар
   expect(setPassword?.body).toEqual({ newPassword: sixCodePoints });
 });
 
-test('email password recovery UI and routes have been removed', async ({ page }) => {
+test('email password recovery entry is absent; reset requires a fragment token', async ({ page }) => {
   const { calls } = await installApi(page);
   await page.goto('/login');
   await expect(page.locator('a[href*="forgot-password"]')).toHaveCount(0);
 
-  for (const path of ['/forgot-password', '/reset-password?token=reset-secret']) {
-    await page.goto(path);
-    await expect(page.locator('.content-narrow a.button-primary[href="/"]')).toBeVisible();
-    await expect(page.locator('form')).toHaveCount(0);
-  }
+  await page.goto('/forgot-password');
+  await expect(page.getByRole('heading', { name: 'Страница не найдена' })).toBeVisible();
+  await page.goto('/reset-password?token=reset-secret');
+  await expect(page.getByRole('heading', { name: 'Новый пароль' })).toBeVisible();
+  await expect(page.getByRole('alert')).toContainText('Ссылка отсутствует');
+  await expect(page.locator('form')).toHaveCount(0);
 
   expect(calls.some((call) => call.path.includes('/auth/password/reset'))).toBe(false);
+});
+
+test('guest admin route redirects to login with returnTo', async ({ page }) => {
+  await installApi(page);
+  await page.goto('/admin/users');
+  await expect(page.locator('input[type="email"]')).toBeVisible();
+  await expect(page.locator('input[type="password"]')).toBeVisible();
+  const url = new URL(page.url());
+  expect(url.pathname).toBe('/admin/users');
+  await expect(page.locator('a[href*="returnTo=%2Fadmin%2Fusers"]')).toHaveCount(3);
+});
+
+test('ordinary users do not see admin navigation and are denied a direct admin route', async ({ page }) => {
+  const { calls } = await installApi(page, { user });
+  await page.goto('/');
+  await expect(page.getByRole('link', { name: /Пользователи/ })).toHaveCount(0);
+  await page.goto('/admin/users');
+  await expect(page.getByRole('alert')).toContainText('нет доступа');
+  await expect(page.getByText('anya@example.com')).toHaveCount(0);
+  expect(calls.some((call) => call.path.startsWith('/api/admin/'))).toBe(false);
+});
+
+test('administrator manages users, roles, wishlists and password reset links', async ({ page }) => {
+  const admin: MockUser = { ...user, id: '00000000-0000-4000-8000-000000000001', email: 'admin@example.com', role: 'admin', firstName: 'Admin' };
+  const target: MockUser = { ...user, id: '00000000-0000-4000-8000-000000000002', email: 'member@example.com', firstName: 'Mila' };
+  const gameInfo = { game: { id: '00000000-0000-4000-8000-000000000003', name: 'Secret game', state: 'drawn' as const }, wishlist: { wants: 'A book', avoids: 'Candles', confirmed: true }, recipient: { id: 'member-2', firstName: 'Ivan', lastName: 'Ivanov' } };
+  const adminUserDetails = {
+    [target.id]: { user: target, adminCount: 1, games: [gameInfo] },
+  };
+  const { calls } = await installApi(page, {
+    user: admin,
+    adminUsers: [
+      { ...admin, createdAt: '2026-01-01T00:00:00Z' },
+      { ...target, createdAt: '2026-01-02T00:00:00Z' },
+    ],
+    adminUserDetails,
+  });
+  page.on('dialog', (dialog) => dialog.accept());
+  await page.goto('/admin/users');
+  await expect(page.getByRole('heading', { name: 'Пользователи' })).toBeVisible();
+  await page.getByRole('link', { name: /Mila/ }).click();
+  await expect(page.getByRole('heading', { name: 'Данные профиля' })).toBeVisible();
+  await expect(page.getByLabel('Email')).toHaveValue('member@example.com');
+  await expect(page.getByLabel('Email')).toHaveAttribute('readonly', '');
+  await expect(page.getByText('A book')).toBeVisible();
+  await expect(page.getByText('Candles')).toBeVisible();
+  await expect(page.getByText('Ivan Ivanov')).toBeVisible();
+
+  await page.getByLabel('Имя', { exact: true }).fill('Mila edited');
+  await page.getByRole('button', { name: 'Сохранить профиль' }).click();
+  await expect(page.getByRole('status')).toContainText('Данные пользователя сохранены');
+  const profileUpdate = calls.find((call) => call.path === `/api/admin/users/${target.id}` && call.method === 'PATCH');
+  expect(profileUpdate?.body).toEqual({ firstName: 'Mila edited' });
+
+  await page.getByRole('button', { name: 'Назначить администратором' }).click();
+  await expect(page.getByText('Текущая роль: Администратор')).toBeVisible();
+  await expect(page.locator('.form-card .button-outline').first()).toBeEnabled();
+  expect(calls.some((call) => call.path === `/api/admin/users/${target.id}/role` && call.method === 'PUT' && call.body?.role === 'admin')).toBe(true);
+
+  await page.getByRole('button', { name: 'Создать ссылку сброса' }).click();
+  const linkField = page.getByLabel('Одноразовая ссылка');
+  await expect(linkField).toHaveValue(/\/reset-password#one-time-reset-token$/);
+  await expect(page.getByRole('status')).toContainText('Ссылка действует до');
+  const resetLink = await linkField.inputValue();
+  await page.goto('/login');
+  await page.goto(resetLink);
+  await expect(page.getByRole('heading', { name: 'Новый пароль' })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => window.location.hash)).toBe('');
+  await page.locator('#reset-new-password').fill('new-secure-pass');
+  await page.locator('#reset-confirm-password').fill('new-secure-pass');
+  await page.locator('form button[type="submit"]').click();
+  await expect(page.getByRole('status')).toContainText('Пароль изменён');
+  expect(calls.some((call) => call.path === '/api/auth/password/reset' && call.method === 'POST' && call.body?.token === 'one-time-reset-token')).toBe(true);
+
+  await page.goto('/login');
+  await page.goto(resetLink);
+  await page.locator('#reset-new-password').fill('another-secure-pass');
+  await page.locator('#reset-confirm-password').fill('another-secure-pass');
+  await page.locator('form button[type="submit"]').click();
+  await expect(page.getByRole('alert')).toContainText('Reset token already used');
+});
+
+test('admin can open any game, remove a non-creator before draw and cannot remove creator or drawn members', async ({ page }) => {
+  const admin: MockUser = { ...user, id: '00000000-0000-4000-8000-000000000001', email: 'admin@example.com', role: 'admin' };
+  const preparing = { id: '00000000-0000-4000-8000-000000000004', name: 'Preparing game', state: 'preparing' as const };
+  const drawn = { id: '00000000-0000-4000-8000-000000000005', name: 'Drawn game', state: 'drawn' as const };
+  const makeParticipants = (canRemove: boolean) => [
+    { id: 'creator-1', email: 'creator@example.com', firstName: 'Chris', lastName: 'Creator', avatarUrl: '/avatars/male-01.png', isCreator: true, ready: true, canRemove: false },
+    { id: 'member-1', email: 'member@example.com', firstName: 'Morgan', lastName: 'Member', avatarUrl: '/avatars/female-01.png', isCreator: false, ready: true, canRemove },
+  ];
+  const { calls } = await installApi(page, {
+    user: admin,
+    adminGames: [
+      { ...preparing, creator: { id: 'creator-1', name: 'Chris Creator' }, memberCount: 2, createdAt: '2026-01-01T00:00:00Z' },
+      { ...drawn, creator: { id: 'creator-1', name: 'Chris Creator' }, memberCount: 2, createdAt: '2026-01-02T00:00:00Z' },
+    ],
+    adminGameDetails: {
+      [preparing.id]: { game: preparing, creatorId: 'creator-1', participants: makeParticipants(true) },
+      [drawn.id]: { game: drawn, creatorId: 'creator-1', participants: makeParticipants(false) },
+    },
+  });
+  let dialogs = 0;
+  page.on('dialog', async (dialog) => { dialogs++; await dialog.accept(); });
+  await page.goto('/admin/games');
+  await expect(page.getByRole('heading', { name: 'Игры' })).toBeVisible();
+  await expect(page.getByText('Preparing game')).toBeVisible();
+  await expect(page.getByText('Drawn game')).toBeVisible();
+  await page.getByRole('link', { name: 'Preparing game' }).click();
+  await expect(page.getByText('Chris Creator')).toBeVisible();
+  const creatorRow = page.locator('.admin-row').filter({ hasText: 'creator@example.com' });
+  await expect(creatorRow.getByRole('button', { name: 'Исключить' })).toHaveCount(0);
+  const memberRow = page.locator('.admin-row').filter({ hasText: 'member@example.com' });
+  await memberRow.getByRole('button', { name: 'Исключить' }).click();
+  await expect(page.getByRole('status')).toContainText('Участник исключён');
+  await expect(page.getByText('member@example.com')).toHaveCount(0);
+  expect(dialogs).toBe(1);
+  expect(calls.some((call) => call.path === `/api/admin/games/${preparing.id}/participants/member-1` && call.method === 'DELETE')).toBe(true);
+
+  await page.goto(`/admin/games/${drawn.id}`);
+  await expect(page.getByRole('heading', { name: 'Drawn game' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Исключить' })).toHaveCount(0);
 });
 
 test('главная страница не переполняет мобильный экран и поддерживает пропуск к содержимому', async ({ page }) => {

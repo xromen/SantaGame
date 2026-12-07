@@ -1,6 +1,7 @@
 export type User = {
   id: string;
   email: string;
+  role: 'user' | 'admin';
   hasPassword: boolean;
   firstName: string | null;
   lastName: string | null;

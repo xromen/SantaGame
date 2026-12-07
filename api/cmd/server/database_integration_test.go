@@ -37,7 +37,7 @@ func TestMailRemovalMigrationDropsLegacyMailDataAndPreservesGameData(t *testing.
 	assertDBCount(t, a, `SELECT count(*) FROM users WHERE id=$1`, []any{userID}, 1)
 	assertDBCount(t, a, `SELECT count(*) FROM games WHERE id=$1 AND state='preparing'`, []any{gameID}, 1)
 	assertDBCount(t, a, `SELECT count(*) FROM game_members WHERE game_id=$1`, []any{gameID}, 2)
-	assertDBCount(t, a, `SELECT count(*) FROM schema_migrations`, nil, 2)
+	assertDBCount(t, a, `SELECT count(*) FROM schema_migrations`, nil, 3)
 	for _, table := range []string{"auth_tokens", "mail_outbox"} {
 		var exists bool
 		if err := a.db.QueryRow(context.Background(), `SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=current_schema() AND table_name=$1)`, table).Scan(&exists); err != nil {
@@ -54,7 +54,7 @@ func TestMigrationsAreRepeatableAndEnforceCoreConstraints(t *testing.T) {
 	if err := applyMigrations(context.Background(), a.db, a.cfg.MigrationsDir); err != nil {
 		t.Fatalf("second migration run failed: %v", err)
 	}
-	assertDBCount(t, a, `SELECT count(*) FROM schema_migrations`, nil, 2)
+	assertDBCount(t, a, `SELECT count(*) FROM schema_migrations`, nil, 3)
 	for _, table := range []string{"auth_tokens", "mail_outbox"} {
 		var exists bool
 		if err := a.db.QueryRow(context.Background(), `SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=current_schema() AND table_name=$1)`, table).Scan(&exists); err != nil {
@@ -68,6 +68,12 @@ func TestMigrationsAreRepeatableAndEnforceCoreConstraints(t *testing.T) {
 	alice := seedTestUser(t, a, "alice@example.test", true)
 	bob := seedTestUser(t, a, "bob@example.test", true)
 	carol := seedTestUser(t, a, "carol@example.test", true)
+	assertDBCount(t, a, `SELECT count(*) FROM users WHERE id=$1 AND role='user'`, []any{alice}, 1)
+	if _, err := a.db.Exec(context.Background(), `UPDATE users SET role='owner' WHERE id=$1`, alice); err == nil {
+		t.Fatal("users.role check constraint accepted an unknown role")
+	} else {
+		expectConstraintViolation(t, err)
+	}
 	if _, err := a.db.Exec(context.Background(), `INSERT INTO users(id,email,gender,avatar_kind,avatar_ref) VALUES($1,'UPPER@example.test','male','preset','male-01')`, newUUID()); err == nil {
 		t.Fatal("users.email check constraint accepted non-normalized email")
 	} else {
@@ -103,4 +109,25 @@ func TestMigrationsAreRepeatableAndEnforceCoreConstraints(t *testing.T) {
 	} else {
 		expectConstraintViolation(t, err)
 	}
+}
+
+func TestUserRoleMigrationDefaultsExistingAndNewUsers(t *testing.T) {
+	_, file, _, _ := runtime.Caller(0)
+	migrationsDir := filepath.Join(filepath.Dir(file), "..", "..", "migrations")
+	initSQL, err := os.ReadFile(filepath.Join(migrationsDir, "001_init.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyMigrationsDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(legacyMigrationsDir, "001_init.sql"), initSQL, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := newIntegrationAppWithMigrations(t, legacyMigrationsDir)
+	existingUser := seedTestUser(t, a, "pre-role@example.test", true)
+	if err := applyMigrations(context.Background(), a.db, migrationsDir); err != nil {
+		t.Fatalf("apply role migration to existing account: %v", err)
+	}
+	assertDBCount(t, a, `SELECT count(*) FROM users WHERE id=$1 AND role='user'`, []any{existingUser}, 1)
+	newUser := seedTestUser(t, a, "post-role@example.test", true)
+	assertDBCount(t, a, `SELECT count(*) FROM users WHERE id=$1 AND role='user'`, []any{newUser}, 1)
 }

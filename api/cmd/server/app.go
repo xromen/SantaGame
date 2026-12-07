@@ -37,6 +37,7 @@ type app struct {
 type user struct {
 	ID              string  `json:"id"`
 	Email           string  `json:"email"`
+	Role            string  `json:"role"`
 	HasPassword     bool    `json:"hasPassword"`
 	FirstName       *string `json:"firstName"`
 	LastName        *string `json:"lastName"`
@@ -74,6 +75,7 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("GET /api/auth/oauth/{provider}/start", a.oauthStart)
 	mux.HandleFunc("GET /api/auth/oauth/{provider}/callback", a.oauthCallback)
 	mux.HandleFunc("POST /api/auth/password", a.changePassword)
+	mux.HandleFunc("POST /api/auth/password/reset", a.completePasswordReset)
 	mux.HandleFunc("GET /api/profile", a.getProfile)
 	mux.HandleFunc("PATCH /api/profile", a.patchProfile)
 	mux.HandleFunc("PUT /api/profile/avatar/preset", a.chooseAvatar)
@@ -95,6 +97,14 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("PUT /api/games/{gameID}/wishlist/me", a.putWishlist)
 	mux.HandleFunc("POST /api/games/{gameID}/draw", a.drawGame)
 	mux.HandleFunc("GET /api/games/{gameID}/assignment/me", a.getAssignment)
+	mux.HandleFunc("GET /api/admin/users", a.adminUsers)
+	mux.HandleFunc("GET /api/admin/users/{userID}", a.adminGetUser)
+	mux.HandleFunc("PATCH /api/admin/users/{userID}", a.adminPatchUser)
+	mux.HandleFunc("PUT /api/admin/users/{userID}/role", a.adminSetRole)
+	mux.HandleFunc("POST /api/admin/users/{userID}/password/reset", a.adminResetPassword)
+	mux.HandleFunc("GET /api/admin/games", a.adminGames)
+	mux.HandleFunc("GET /api/admin/games/{gameID}", a.adminGetGame)
+	mux.HandleFunc("DELETE /api/admin/games/{gameID}/participants/{participantID}", a.adminRemoveParticipant)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if recover() != nil {
@@ -276,7 +286,7 @@ func (a *app) loadUser(ctx context.Context, q interface {
 	var birth pgtype.Date
 	var hasPassword bool
 	var kind, ref string
-	err := q.QueryRow(ctx, `SELECT u.id::text,u.email,u.first_name,u.last_name,u.gender,u.birth_date,u.avatar_kind,u.avatar_ref,EXISTS(SELECT 1 FROM password_credentials pc WHERE pc.user_id=u.id) FROM users u WHERE u.id=$1`, userID).Scan(&u.ID, &u.Email, &first, &last, &gender, &birth, &kind, &ref, &hasPassword)
+	err := q.QueryRow(ctx, `SELECT u.id::text,u.email,u.first_name,u.last_name,u.gender,u.birth_date,u.avatar_kind,u.avatar_ref,u.role,EXISTS(SELECT 1 FROM password_credentials pc WHERE pc.user_id=u.id) FROM users u WHERE u.id=$1`, userID).Scan(&u.ID, &u.Email, &first, &last, &gender, &birth, &kind, &ref, &u.Role, &hasPassword)
 	if err != nil {
 		return user{}, err
 	}

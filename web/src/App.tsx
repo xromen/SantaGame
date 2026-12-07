@@ -10,10 +10,11 @@ import {
   useState,
 } from 'react';
 import { api, ApiError } from './lib/api';
+import { AdminPage, ResetPasswordPage } from './Admin';
 import type { Exclusion, Game, Participant, User, Wishlist } from './lib/types';
 
 type Session = { user: User | null; csrfToken?: string };
-type InvitePreview = { game: { id: string; name: string }; status: 'active' };
+type InvitePreview = { game: Pick<Game, 'id' | 'name'>; status: 'active' };
 type Navigation = (to: string, replace?: boolean) => void;
 type ConfirmedInvite = { token: string; confirmed: true };
 
@@ -325,6 +326,7 @@ function Sidebar({ user, onLogout }: { user: User; onLogout: () => void }) {
     <nav aria-label="Разделы">
       <Link to="/">⌂ <span>Мои игры</span></Link>
       <Link to="/profile">◉ <span>Профиль</span></Link>
+      {user.role === 'admin' && <><Link to="/admin/users">⚙ <span>Пользователи</span></Link><Link to="/admin/games">🎄 <span>Все игры</span></Link></>}
     </nav>
     <Link className="sidebar-create" to="/create-game">＋ Создать игру</Link>
     <div className="sidebar-bottom"><button className="nav-button" type="button" onClick={onLogout}>Выйти из аккаунта</button></div>
@@ -737,13 +739,15 @@ function ProfilePage({ user, csrfToken, onUserChange, onCsrfChange }: { user: Us
   </>;
 }
 
-function InvitePage({ token, user, csrfToken, onJoined, onDeclined }: { token: string; user: User | null; csrfToken: string; onJoined: (game: Game) => void; onDeclined: () => void }) {
+function InvitePage({ token, user, csrfToken, onJoined, onDeclined }: { token: string; user: User | null; csrfToken: string; onJoined: (game: Pick<Game, 'id'>) => void; onDeclined: () => void }) {
   const [preview, setPreview] = useState<InvitePreview | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [checkingMembership, setCheckingMembership] = useState(false);
   const [joining, setJoining] = useState(false);
   const [confirmed, setConfirmed] = useState(() => readConfirmedInvite()?.token === token);
   const [acceptRetry, setAcceptRetry] = useState(0);
+  const membershipCheckPending = useRef(false);
   const acceptStarted = useRef(false);
   const returnTo = '/invite';
 
@@ -758,12 +762,27 @@ function InvitePage({ token, user, csrfToken, onJoined, onDeclined }: { token: s
   }, [token]);
 
   useEffect(() => {
-    if (!user || !preview || !confirmed || acceptStarted.current) return;
+    if (!user || !preview) { membershipCheckPending.current = false; setCheckingMembership(false); return; }
+    const controller = new AbortController();
+    membershipCheckPending.current = true;
+    setCheckingMembership(true);
+    api<{ games: Game[] }>('/games', { signal: controller.signal })
+      .then(({ games }) => {
+        membershipCheckPending.current = false;
+        if (games.some((game) => game.id === preview.game.id)) onJoined(preview.game);
+        else setCheckingMembership(false);
+      })
+      .catch(() => { if (!controller.signal.aborted) { membershipCheckPending.current = false; setCheckingMembership(false); } });
+    return () => controller.abort();
+  }, [user, preview, onJoined]);
+
+  useEffect(() => {
+    if (!user || !preview || membershipCheckPending.current || checkingMembership || !confirmed || acceptStarted.current) return;
     acceptStarted.current = true; setJoining(true); setError('');
     api<{ game: Game }>(`/invites/${encodeURIComponent(token)}/accept`, { method: 'POST', csrfToken, body: {} })
       .then((result) => onJoined(result.game))
       .catch((reason: unknown) => { acceptStarted.current = false; setError(errorMessage(reason)); setJoining(false); });
-  }, [user, preview, confirmed, token, csrfToken, onJoined, acceptRetry]);
+  }, [user, preview, checkingMembership, confirmed, token, csrfToken, onJoined, acceptRetry]);
 
   function confirmJoin() {
     setError('');
@@ -778,6 +797,7 @@ function InvitePage({ token, user, csrfToken, onJoined, onDeclined }: { token: s
   if (loading) return <div className="invite-page"><Loading label="Проверяем приглашение…" /></div>;
   if (error && !preview) return <div className="invite-page"><div className="invite-mark" aria-hidden="true">!</div><p className="eyebrow">ПРИГЛАШЕНИЕ</p><h1>Не получилось открыть ссылку</h1><Notice error>{error}</Notice><Link className="button button-outline" to="/">На главную</Link></div>;
   if (!preview) return <div className="invite-page"><Loading label="Подключаемся…" /></div>;
+  if (checkingMembership) return <div className="invite-page"><Loading label="Открываем игру…" /></div>;
   if (joining) return <div className="invite-page"><Loading label="Добавляем вас в игру…" /></div>;
 
   return <div className="public-home invite-shell">
@@ -806,6 +826,7 @@ function App() {
   const [sessionLoading, setSessionLoading] = useState(true);
   const [sessionError, setSessionError] = useState('');
   const path = location.split('?')[0] || '/';
+  const isAdminPath = path === '/admin' || path.startsWith('/admin/');
   const params = new URLSearchParams(location.split('?')[1] || '');
   const [pendingInvite, setPendingInvite] = useState(() => {
     const routeToken = path.match(/^\/invite\/([^/]+)$/)?.[1];
@@ -834,7 +855,7 @@ function App() {
     catch { /* Expired sessions can still be cleared by the browser session endpoint. */ }
     setUser(null); setCsrfToken(''); navigate('/login');
   }, [csrfToken, navigate]);
-  const joined = useCallback((game: Game) => {
+  const joined = useCallback((game: Pick<Game, 'id'>) => {
     clearConfirmedInvite(pendingInvite);
     setPendingInvite(''); navigate(`/games/${encodeURIComponent(game.id)}`);
   }, [navigate, pendingInvite]);
@@ -857,14 +878,17 @@ function App() {
   }, [isAuthPath, user, returnTo, navigate]);
 
   if (sessionLoading) return <main className="standalone"><Loading label="Проверяем сессию…" /></main>;
-  if (sessionError && !user && !isAuthPath && !path.startsWith('/invite')) return <main className="standalone"><div className="content-narrow"><Notice error>{sessionError}</Notice><Button className="button-outline" onClick={() => window.location.reload()}>Повторить</Button></div></main>;
+  if (sessionError && !user && !isAuthPath && !path.startsWith('/invite') && path !== '/reset-password') return <main className="standalone"><div className="content-narrow"><Notice error>{sessionError}</Notice><Button className="button-outline" onClick={() => window.location.reload()}>Повторить</Button></div></main>;
 
   let page: React.ReactNode;
-  if (isAuthPath) {
+  if (path === '/reset-password') page = <ResetPasswordPage onNavigate={navigate} />;
+  else if (isAdminPath && user && user.role !== 'admin') page = <section className="content-narrow"><Notice error>У вас нет доступа к административной панели.</Notice><Link className="button button-outline" to="/">На главную</Link></section>;
+  else if (isAdminPath && user) page = <AdminPage path={path} csrfToken={csrfToken} currentUserId={user.id} onNavigate={navigate} />;
+  else if (isAuthPath) {
     if (user) page = <Loading label="Открываем игру…" />;
     else page = <AuthPage mode={path === '/register' ? 'register' : 'login'} returnTo={returnTo} onAuthenticated={afterAuth} hasConfirmedInvite={hasConfirmedInvite} onCancelInvite={cancelInvite} />;
   } else if (path === '/invite' || path.startsWith('/invite/')) page = <InvitePage key={inviteUrlToken} token={inviteUrlToken} user={user} csrfToken={csrfToken} onJoined={joined} onDeclined={cancelInvite} />;
-  else if (!user && (path.startsWith('/games/') || path === '/profile' || path === '/create-game')) page = <AuthPage mode="login" returnTo={location} onAuthenticated={afterAuth} hasConfirmedInvite={false} onCancelInvite={cancelInvite} />;
+  else if (!user && (path.startsWith('/games/') || path === '/profile' || path === '/create-game' || isAdminPath)) page = <AuthPage mode="login" returnTo={location} onAuthenticated={afterAuth} hasConfirmedInvite={false} onCancelInvite={cancelInvite} />;
   else if (path === '/profile' && user) page = <ProfilePage user={user} csrfToken={csrfToken} onUserChange={setUser} onCsrfChange={setCsrfToken} />;
   else if (path === '/create-game' && user) page = <CreateGame csrfToken={csrfToken} />;
   else if (creatorRoute && user) page = <GamePage gameId={decodeURIComponent(creatorRoute[1])} section={creatorRoute[2] || ''} csrfToken={csrfToken} />;
