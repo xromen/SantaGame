@@ -162,12 +162,16 @@ func (a *app) adminPatchUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "validation_failed", "Укажите корректную дату рождения")
 		return
 	}
+	var birthDate any
+	if value, ok := fields["birthDate"]; ok {
+		birthDate = value
+	}
 	result, err := a.db.Exec(r.Context(), `UPDATE users SET
 		first_name=CASE WHEN $2 THEN $3 ELSE first_name END,
 		last_name=CASE WHEN $4 THEN $5 ELSE last_name END,
 		gender=CASE WHEN $6 THEN $7 ELSE gender END,
 		birth_date=CASE WHEN $8 THEN $9::date ELSE birth_date END,
-		updated_at=now() WHERE id=$1`, userID, has(fields, "firstName"), cleanText(fields["firstName"]), has(fields, "lastName"), cleanText(fields["lastName"]), has(fields, "gender"), fields["gender"], has(fields, "birthDate"), fields["birthDate"])
+		updated_at=now() WHERE id=$1`, userID, has(fields, "firstName"), cleanText(fields["firstName"]), has(fields, "lastName"), cleanText(fields["lastName"]), has(fields, "gender"), fields["gender"], has(fields, "birthDate"), birthDate)
 	if err != nil {
 		writeError(w, 500, "internal_error", "Не удалось сохранить данные пользователя")
 		return
@@ -218,6 +222,19 @@ func (a *app) adminSetRole(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback(r.Context())
 	if _, err := tx.Exec(r.Context(), `SELECT pg_advisory_xact_lock(82142711)`); err != nil {
 		writeError(w, 500, "internal_error", "Не удалось изменить роль")
+		return
+	}
+	var actorRole string
+	if err := tx.QueryRow(r.Context(), `SELECT role FROM users WHERE id=$1 FOR UPDATE`, s.UserID).Scan(&actorRole); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "Войдите в аккаунт")
+		} else {
+			writeError(w, 500, "internal_error", "РќРµ СѓРґР°Р»РѕСЃСЊ РёР·РјРµРЅРёС‚СЊ СЂРѕР»СЊ")
+		}
+		return
+	}
+	if actorRole != "admin" {
+		writeError(w, http.StatusForbidden, "forbidden", "Доступно только администраторам")
 		return
 	}
 	var current string

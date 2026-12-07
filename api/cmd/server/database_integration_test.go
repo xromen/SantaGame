@@ -37,8 +37,8 @@ func TestMailRemovalMigrationDropsLegacyMailDataAndPreservesGameData(t *testing.
 	assertDBCount(t, a, `SELECT count(*) FROM users WHERE id=$1`, []any{userID}, 1)
 	assertDBCount(t, a, `SELECT count(*) FROM games WHERE id=$1 AND state='preparing'`, []any{gameID}, 1)
 	assertDBCount(t, a, `SELECT count(*) FROM game_members WHERE game_id=$1`, []any{gameID}, 2)
-	assertDBCount(t, a, `SELECT count(*) FROM schema_migrations`, nil, 3)
-	for _, table := range []string{"auth_tokens", "mail_outbox"} {
+	assertDBCount(t, a, `SELECT count(*) FROM schema_migrations`, nil, 4)
+	for _, table := range []string{"mail_outbox"} {
 		var exists bool
 		if err := a.db.QueryRow(context.Background(), `SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=current_schema() AND table_name=$1)`, table).Scan(&exists); err != nil {
 			t.Fatalf("check removed table %q: %v", table, err)
@@ -47,6 +47,14 @@ func TestMailRemovalMigrationDropsLegacyMailDataAndPreservesGameData(t *testing.
 			t.Errorf("mail-related table %q still exists after migration", table)
 		}
 	}
+	var authTokensExists bool
+	if err := a.db.QueryRow(context.Background(), `SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=current_schema() AND table_name='auth_tokens')`).Scan(&authTokensExists); err != nil {
+		t.Fatalf("check restored auth_tokens table: %v", err)
+	}
+	if !authTokensExists {
+		t.Fatal("auth_tokens table was not restored by the password-reset migration")
+	}
+	assertDBCount(t, a, `SELECT count(*) FROM auth_tokens`, nil, 0)
 }
 
 func TestMigrationsAreRepeatableAndEnforceCoreConstraints(t *testing.T) {
@@ -54,8 +62,8 @@ func TestMigrationsAreRepeatableAndEnforceCoreConstraints(t *testing.T) {
 	if err := applyMigrations(context.Background(), a.db, a.cfg.MigrationsDir); err != nil {
 		t.Fatalf("second migration run failed: %v", err)
 	}
-	assertDBCount(t, a, `SELECT count(*) FROM schema_migrations`, nil, 3)
-	for _, table := range []string{"auth_tokens", "mail_outbox"} {
+	assertDBCount(t, a, `SELECT count(*) FROM schema_migrations`, nil, 4)
+	for _, table := range []string{"mail_outbox"} {
 		var exists bool
 		if err := a.db.QueryRow(context.Background(), `SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=current_schema() AND table_name=$1)`, table).Scan(&exists); err != nil {
 			t.Fatalf("check removed table %q: %v", table, err)
@@ -63,6 +71,13 @@ func TestMigrationsAreRepeatableAndEnforceCoreConstraints(t *testing.T) {
 		if exists {
 			t.Errorf("mail-related table %q still exists after migrations", table)
 		}
+	}
+	var authTokensExists bool
+	if err := a.db.QueryRow(context.Background(), `SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=current_schema() AND table_name='auth_tokens')`).Scan(&authTokensExists); err != nil {
+		t.Fatalf("check auth_tokens table after migrations: %v", err)
+	}
+	if !authTokensExists {
+		t.Fatal("auth_tokens table is missing after migrations")
 	}
 
 	alice := seedTestUser(t, a, "alice@example.test", true)

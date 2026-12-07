@@ -250,7 +250,7 @@ func TestAdminGameAccessAndRemovalRules(t *testing.T) {
 	admin := testSessionFor(t, a, adminID)
 	setTestRole(t, a, adminID, "admin")
 	gameID := seedTestGame(t, a, creatorID, []string{creatorID, memberID}, true)
-	if _, err := a.db.Exec(context.Background(), `INSERT INTO game_exclusions(game_id,participant_low_id,participant_high_id) VALUES($1,LEAST($2,$3),GREATEST($2,$3))`, gameID, creatorID, memberID); err != nil {
+	if _, err := a.db.Exec(context.Background(), `INSERT INTO game_exclusions(game_id,participant_low_id,participant_high_id) VALUES($1,LEAST($2::uuid,$3::uuid),GREATEST($2::uuid,$3::uuid))`, gameID, creatorID, memberID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.db.Exec(context.Background(), `INSERT INTO assignments(game_id,giver_id,recipient_id) VALUES($1,$2,$3)`, gameID, creatorID, memberID); err != nil {
