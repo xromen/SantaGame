@@ -450,6 +450,25 @@ test('создатель сохраняет взаимную пару, упра�
   await expect(page.getByText('С этими исключениями невозможно распределить всех участников. Измените пары и попробуйте снова.')).toBeVisible();
 });
 
+test('мобильный выбор участников показывает имена без фотографий и не переполняет экран', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installApi(page, { user, isCreator: true });
+  await page.goto('/games/game-1/participants');
+  await page.getByRole('button', { name: 'Добавить исключение' }).click();
+  const trigger = page.locator('.participant-picker-trigger').first();
+  await trigger.click();
+  await expect(trigger).toContainText('Выберите участника');
+  await expect(trigger.locator('img')).toBeHidden();
+  const options = page.getByRole('listbox', { name: 'Первый участник, исключение 1' });
+  await expect(options.getByRole('option', { name: /Аня Снегова/ }).locator('img')).toBeHidden();
+  await options.getByRole('option', { name: /Аня Снегова/ }).click();
+  await expect(trigger).toContainText('Аня Снегова');
+  const arrow = await page.locator('.participant-picker-chevron').first().boundingBox();
+  const triggerBox = await trigger.boundingBox();
+  expect(arrow && triggerBox && arrow.x + arrow.width).toBeGreaterThan(triggerBox!.x + triggerBox!.width - 35);
+  expect(await page.locator('body').evaluate((el) => el.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
 test('участник выходит из игры', async ({ page }) => {
   const { calls } = await installApi(page, { user, isCreator: false });
   page.on('dialog', (dialog) => dialog.accept());
