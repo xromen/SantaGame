@@ -116,6 +116,58 @@ func TestAdminUserManagementShowsPrivateGameDataAndRestrictsChanges(t *testing.T
 	requireStatus(t, invalidRole, http.StatusBadRequest)
 }
 
+func TestAdminUserDetailsShowsAvailableAuthenticationMethods(t *testing.T) {
+	a := newIntegrationApp(t)
+	adminID := seedTestUser(t, a, "admin-auth-methods@example.test", true)
+	emailUserID := seedTestUser(t, a, "email-auth-methods@example.test", true)
+	if _, err := a.db.Exec(context.Background(), `INSERT INTO password_credentials(user_id,password_hash) VALUES($1,'test-hash')`, emailUserID); err != nil {
+		t.Fatal(err)
+	}
+	googleUserID, _, _, err := a.completeOAuthLogin(context.Background(), "google", oauthIdentity{Subject: "google-auth-methods", Email: "google-auth-methods@example.test"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec(context.Background(), `INSERT INTO password_credentials(user_id,password_hash) VALUES($1,'test-hash')`, googleUserID); err != nil {
+		t.Fatal(err)
+	}
+	yandexUserID, _, _, err := a.completeOAuthLogin(context.Background(), "yandex", oauthIdentity{Subject: "yandex-auth-methods", Email: "yandex-auth-methods@example.test"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := testSessionFor(t, a, adminID)
+	setTestRole(t, a, adminID, "admin")
+
+	for _, test := range []struct {
+		name, userID string
+		want         []string
+	}{
+		{name: "email and password", userID: emailUserID, want: []string{"email"}},
+		{name: "email and Google", userID: googleUserID, want: []string{"email", "google"}},
+		{name: "Yandex", userID: yandexUserID, want: []string{"yandex"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response := callAPI(t, a, http.MethodGet, "/api/admin/users/"+test.userID, nil, &admin, false, "")
+			requireStatus(t, response, http.StatusOK)
+			var payload struct {
+				User struct {
+					AuthMethods []string `json:"authMethods"`
+				} `json:"user"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+				t.Fatal(err)
+			}
+			if len(payload.User.AuthMethods) != len(test.want) {
+				t.Fatalf("authMethods = %v, want %v", payload.User.AuthMethods, test.want)
+			}
+			for i, method := range test.want {
+				if payload.User.AuthMethods[i] != method {
+					t.Fatalf("authMethods = %v, want %v", payload.User.AuthMethods, test.want)
+				}
+			}
+		})
+	}
+}
+
 func TestAdminRoleChangesPreventSelfDemotionAndLastAdminRace(t *testing.T) {
 	a := newIntegrationApp(t)
 	firstID := seedTestUser(t, a, "admin-first@example.test", true)
@@ -175,6 +227,13 @@ func TestAdminPasswordResetIsOneTimeHashedAndRevokesSessions(t *testing.T) {
 	}
 	assertDBCount(t, a, `SELECT count(*) FROM auth_tokens WHERE user_id=$1 AND token_hash=$2`, []any{targetID, tokenHash(first.Token)}, 1)
 	assertDBCount(t, a, `SELECT count(*) FROM auth_tokens WHERE user_id=$1 AND token_hash=$2`, []any{targetID, []byte(first.Token)}, 0)
+	var neverExpires bool
+	if err := a.db.QueryRow(context.Background(), `SELECT expires_at='infinity'::timestamptz FROM auth_tokens WHERE user_id=$1 AND token_hash=$2`, targetID, tokenHash(first.Token)).Scan(&neverExpires); err != nil {
+		t.Fatal(err)
+	}
+	if !neverExpires {
+		t.Fatal("admin reset token expires_at is not PostgreSQL infinity")
+	}
 
 	secondIssued := callAPI(t, a, http.MethodPost, "/api/admin/users/"+targetID+"/password/reset", map[string]string{}, &admin, true, a.cfg.PublicOrigin)
 	requireStatus(t, secondIssued, http.StatusOK)

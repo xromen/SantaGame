@@ -35,16 +35,17 @@ type app struct {
 }
 
 type user struct {
-	ID              string  `json:"id"`
-	Email           string  `json:"email"`
-	Role            string  `json:"role"`
-	HasPassword     bool    `json:"hasPassword"`
-	FirstName       *string `json:"firstName"`
-	LastName        *string `json:"lastName"`
-	Gender          *string `json:"gender"`
-	BirthDate       *string `json:"birthDate"`
-	AvatarURL       string  `json:"avatarUrl"`
-	ProfileComplete bool    `json:"profileComplete"`
+	ID              string   `json:"id"`
+	Email           string   `json:"email"`
+	Role            string   `json:"role"`
+	HasPassword     bool     `json:"hasPassword"`
+	AuthMethods     []string `json:"authMethods,omitempty"`
+	FirstName       *string  `json:"firstName"`
+	LastName        *string  `json:"lastName"`
+	Gender          *string  `json:"gender"`
+	BirthDate       *string  `json:"birthDate"`
+	AvatarURL       string   `json:"avatarUrl"`
+	ProfileComplete bool     `json:"profileComplete"`
 }
 
 type session struct {

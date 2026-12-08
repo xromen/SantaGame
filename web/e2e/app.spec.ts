@@ -45,7 +45,7 @@ type MockState = {
   inviteActive?: boolean;
   photoUploadFailures?: number;
   adminUsers?: Array<MockUser & { createdAt: string }>;
-  adminUserDetails?: Record<string, { user: MockUser; adminCount: number; games: Array<{ game: MockGame; wishlist: { wants: string; avoids: string; confirmed: boolean }; recipient: { id: string; firstName: string; lastName: string } | null }> }>;
+  adminUserDetails?: Record<string, { user: MockUser & { authMethods?: ('email' | 'google' | 'yandex')[] }; adminCount: number; games: Array<{ game: MockGame; wishlist: { wants: string; avoids: string; confirmed: boolean }; recipient: { id: string; firstName: string; lastName: string } | null }> }>;
   adminGames?: Array<{ id: string; name: string; state: 'preparing' | 'drawn'; creator: { id: string; name: string }; memberCount: number; createdAt: string }>;
   adminGameDetails?: Record<string, { game: MockGame; creatorId: string; participants: Array<{ id: string; email: string; firstName: string; lastName: string; avatarUrl: string; isCreator: boolean; ready: boolean; canRemove: boolean }> }>;
   resetTokenUsed?: boolean;
@@ -133,7 +133,7 @@ async function installApi(page: Page, initial: MockState = {}) {
       }
     } else if (method === 'POST' && /^\/api\/admin\/users\/[^/]+\/password\/reset$/.test(path)) {
       state.resetTokenUsed = false;
-      response = reply(200, { token: 'one-time-reset-token', expiresAt: '2026-12-07T12:15:00Z' });
+      response = reply(200, { token: 'one-time-reset-token' });
     } else if (method === 'POST' && path === '/api/auth/password/reset') {
       if (state.resetTokenUsed) {
         response = reply(400, { error: { code: 'invalid_token', message: 'Reset token already used' } });
@@ -687,8 +687,9 @@ test('administrator manages users, roles, wishlists and password reset links', a
   const admin: MockUser = { ...user, id: '00000000-0000-4000-8000-000000000001', email: 'admin@example.com', role: 'admin', firstName: 'Admin' };
   const target: MockUser = { ...user, id: '00000000-0000-4000-8000-000000000002', email: 'member@example.com', firstName: 'Mila' };
   const gameInfo = { game: { id: '00000000-0000-4000-8000-000000000003', name: 'Secret game', state: 'drawn' as const }, wishlist: { wants: 'A book', avoids: 'Candles', confirmed: true }, recipient: { id: 'member-2', firstName: 'Ivan', lastName: 'Ivanov' } };
+  const pendingGame = { game: { id: '00000000-0000-4000-8000-000000000006', name: 'Pending game', state: 'preparing' as const }, wishlist: { wants: '', avoids: '', confirmed: false }, recipient: null };
   const adminUserDetails = {
-    [target.id]: { user: target, adminCount: 1, games: [gameInfo] },
+    [target.id]: { user: { ...target, authMethods: ['email', 'google', 'yandex'] as ('email' | 'google' | 'yandex')[] }, adminCount: 1, games: [gameInfo, pendingGame] },
   };
   const { calls } = await installApi(page, {
     user: admin,
@@ -707,7 +708,29 @@ test('administrator manages users, roles, wishlists and password reset links', a
   await expect(page.getByLabel('Email')).toHaveAttribute('readonly', '');
   await expect(page.getByText('A book')).toBeVisible();
   await expect(page.getByText('Candles')).toBeVisible();
-  await expect(page.getByText('Ivan Ivanov')).toBeVisible();
+  await expect(page.getByText(/Почта и пароль, Google, Яндекс/)).toBeVisible();
+  const recipient = page.locator(`#admin-recipient-${gameInfo.game.id}`);
+  const revealRecipient = page.locator('.admin-recipient-toggle').first();
+  await expect(revealRecipient).toHaveAccessibleName('Показать получателя');
+  await expect(recipient).toHaveAttribute('aria-hidden', 'true');
+  await expect(recipient).toHaveClass('admin-recipient-hidden');
+  await expect(recipient).toHaveCSS('filter', 'blur(7px)');
+  await expect(revealRecipient).toHaveAttribute('aria-expanded', 'false');
+  await revealRecipient.click();
+  await expect(recipient).toHaveText('Ivan Ivanov');
+  await expect(recipient).toHaveAttribute('aria-hidden', 'false');
+  await expect(revealRecipient).toHaveAttribute('aria-expanded', 'true');
+  await expect(revealRecipient).toHaveAccessibleName('Скрыть');
+  await revealRecipient.focus();
+  await page.keyboard.press('Space');
+  await expect(recipient).toHaveAttribute('aria-hidden', 'true');
+  await expect(revealRecipient).toHaveAttribute('aria-expanded', 'false');
+  await revealRecipient.focus();
+  await page.keyboard.press('Enter');
+  await expect(recipient).toHaveAttribute('aria-hidden', 'false');
+  await page.reload();
+  await expect(page.locator(`#admin-recipient-${gameInfo.game.id}`)).toHaveAttribute('aria-hidden', 'true');
+  await expect(page.getByText('Ещё не назначен')).toBeVisible();
 
   await page.getByLabel('Имя', { exact: true }).fill('Mila edited');
   await page.getByRole('button', { name: 'Сохранить профиль' }).click();
@@ -723,7 +746,8 @@ test('administrator manages users, roles, wishlists and password reset links', a
   await page.getByRole('button', { name: 'Создать ссылку сброса' }).click();
   const linkField = page.getByLabel('Одноразовая ссылка');
   await expect(linkField).toHaveValue(/\/reset-password#one-time-reset-token$/);
-  await expect(page.getByRole('status')).toContainText('Ссылка действует до');
+  await expect(page.getByRole('status')).toContainText('Ссылка не истекает');
+  await expect(page.getByRole('status')).toContainText('первого успешного сброса');
   const resetLink = await linkField.inputValue();
   await page.goto('/login');
   await page.goto(resetLink);

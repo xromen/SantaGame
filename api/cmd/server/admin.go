@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -86,6 +87,11 @@ func (a *app) adminGetUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u.Role = role
+	u.AuthMethods, err = a.loadAuthMethods(r.Context(), userID)
+	if err != nil {
+		writeError(w, 500, "internal_error", "Не удалось загрузить пользователя")
+		return
+	}
 	rows, err := a.db.Query(r.Context(), `SELECT g.id::text,g.name,g.state,COALESCE(w.wants,''),COALESCE(w.avoids,''),COALESCE(w.confirmed,false),
 		COALESCE(r.id::text,''),COALESCE(r.first_name,''),COALESCE(r.last_name,'')
 		FROM game_members m JOIN games g ON g.id=m.game_id
@@ -191,7 +197,32 @@ func (a *app) adminPatchUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u.Role = role
+	u.AuthMethods, err = a.loadAuthMethods(r.Context(), userID)
+	if err != nil {
+		writeError(w, 500, "internal_error", "Не удалось загрузить пользователя")
+		return
+	}
 	writeJSON(w, 200, map[string]any{"user": u})
+}
+
+func (a *app) loadAuthMethods(ctx context.Context, userID string) ([]string, error) {
+	rows, err := a.db.Query(ctx, `SELECT method FROM (
+		SELECT 'email' AS method WHERE EXISTS(SELECT 1 FROM password_credentials WHERE user_id=$1)
+		UNION SELECT provider FROM oauth_identities WHERE user_id=$1
+	) methods ORDER BY CASE method WHEN 'email' THEN 0 WHEN 'google' THEN 1 ELSE 2 END`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	methods := make([]string, 0, 2)
+	for rows.Next() {
+		var method string
+		if err := rows.Scan(&method); err != nil {
+			return nil, err
+		}
+		methods = append(methods, method)
+	}
+	return methods, rows.Err()
 }
 
 func (a *app) adminSetRole(w http.ResponseWriter, r *http.Request) {
@@ -310,9 +341,8 @@ func (a *app) adminResetPassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "internal_error", "Не удалось сбросить пароль")
 		return
 	}
-	var expires time.Time
 	if _, err = tx.Exec(r.Context(), `UPDATE auth_tokens SET used_at=now() WHERE user_id=$1 AND purpose='password_reset' AND used_at IS NULL`, userID); err == nil {
-		err = tx.QueryRow(r.Context(), `INSERT INTO auth_tokens(id,user_id,purpose,token_hash,expires_at) VALUES($1,$2,'password_reset',$3,now()+interval '15 minutes') RETURNING expires_at`, newUUID(), userID, tokenHash(token)).Scan(&expires)
+		_, err = tx.Exec(r.Context(), `INSERT INTO auth_tokens(id,user_id,purpose,token_hash,expires_at) VALUES($1,$2,'password_reset',$3,'infinity')`, newUUID(), userID, tokenHash(token))
 	}
 	if err != nil {
 		writeError(w, 500, "internal_error", "Не удалось сбросить пароль")
@@ -323,7 +353,7 @@ func (a *app) adminResetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, 200, map[string]any{"token": token, "expiresAt": expires.UTC()})
+	writeJSON(w, 200, map[string]string{"token": token})
 }
 
 func (a *app) completePasswordReset(w http.ResponseWriter, r *http.Request) {

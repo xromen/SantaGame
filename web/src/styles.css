@@ -249,6 +249,8 @@ input::placeholder, textarea::placeholder { color: #9a9da4; }
 .admin-game-detail h3 a { color: var(--ink); }
 .admin-game-detail p { color: #535861; white-space: pre-wrap; overflow-wrap: anywhere; }
 .admin-game-detail .badge { justify-self: start; }
+.admin-recipient-hidden { filter: blur(7px); user-select: none; }
+.admin-recipient-toggle { margin-left: 6px; padding: 4px 9px; font-size: 13px; }
 
 @media (max-width: 760px) {
   .admin-heading { align-items: flex-start; flex-direction: column; }

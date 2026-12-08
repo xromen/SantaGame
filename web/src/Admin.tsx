@@ -4,8 +4,9 @@ import type { User } from './lib/types';
 
 type Navigate = (to: string, replace?: boolean) => void;
 type AdminUser = Pick<User, 'id' | 'email' | 'firstName' | 'lastName' | 'gender' | 'birthDate' | 'avatarUrl' | 'role' | 'hasPassword'> & { createdAt: string };
+type AuthMethod = 'email' | 'google' | 'yandex';
 type UserDetails = {
-  user: User;
+  user: User & { authMethods: AuthMethod[] };
   adminCount: number;
   games: { game: { id: string; name: string; state: 'preparing' | 'drawn' }; wishlist: { wants: string; avoids: string; confirmed: boolean }; recipient: { id: string; firstName: string; lastName: string } | null }[];
 };
@@ -26,6 +27,12 @@ function AdminHeading({ title, children }: { title: string; children?: React.Rea
 
 function AdminError({ children }: { children: string }) {
   return <div className="notice notice-error" role="alert"><span aria-hidden="true">!</span><p>{children}</p></div>;
+}
+
+function RecipientReveal({ gameId, name }: { gameId: string; name: string }) {
+  const [shown, setShown] = useState(false);
+  const recipientId = `admin-recipient-${gameId}`;
+  return <p><strong>Получатель:</strong> <span id={recipientId} className={shown ? undefined : 'admin-recipient-hidden'} aria-hidden={!shown}>{name}</span> <button className="button button-outline admin-recipient-toggle" type="button" aria-expanded={shown} aria-controls={recipientId} onClick={() => setShown((value) => !value)}>{shown ? 'Скрыть' : 'Показать получателя'}</button></p>;
 }
 
 export function AdminPage({ path, csrfToken, currentUserId, onNavigate }: { path: string; csrfToken: string; currentUserId: string; onNavigate: Navigate }) {
@@ -87,7 +94,7 @@ function UserPage({ id, csrfToken, currentUserId, onNavigate }: { id: string; cs
     if (Object.keys(body).length === 0) { setBusy(false); setNotice('Нет изменений.'); return; }
     try {
       const result = await api<{ user: User }>(`/admin/users/${encodeURIComponent(id)}`, { method: 'PATCH', csrfToken, body });
-      setDetails({ ...details, user: result.user }); setNotice('Данные пользователя сохранены.');
+      setDetails({ ...details, user: { ...result.user, authMethods: details.user.authMethods } }); setNotice('Данные пользователя сохранены.');
     } catch (reason) { setError(message(reason)); } finally { setBusy(false); }
   }
 
@@ -102,12 +109,12 @@ function UserPage({ id, csrfToken, currentUserId, onNavigate }: { id: string; cs
   }
 
   async function createResetLink() {
-    if (!window.confirm('Создать одноразовую ссылку для сброса пароля сроком на 15 минут?')) return;
+    if (!window.confirm('Создать одноразовую ссылку для сброса пароля без срока действия? Создание новой ссылки отменит предыдущую.')) return;
     setBusy(true); setError(''); setResetLink(''); setNotice('');
     try {
-      const result = await api<{ token: string; expiresAt: string }>(`/admin/users/${encodeURIComponent(id)}/password/reset`, { method: 'POST', csrfToken, body: {} });
+      const result = await api<{ token: string }>(`/admin/users/${encodeURIComponent(id)}/password/reset`, { method: 'POST', csrfToken, body: {} });
       setResetLink(`${window.location.origin}/reset-password#${result.token}`);
-      setNotice(`Ссылка действует до ${new Date(result.expiresAt).toLocaleString()}. Передайте её пользователю по защищённому каналу.`);
+      setNotice('Ссылка не истекает и станет недействительной после первого успешного сброса пароля. Передайте её пользователю по защищённому каналу.');
     } catch (reason) { setError(message(reason)); } finally { setBusy(false); }
   }
 
@@ -126,6 +133,7 @@ function UserPage({ id, csrfToken, currentUserId, onNavigate }: { id: string; cs
     <div className="admin-columns">
       <form className="form-card form-stack" onSubmit={saveProfile}>
         <h2>Данные профиля</h2><label htmlFor="admin-email">Email</label><input id="admin-email" value={user.email} readOnly />
+        <p><strong>Способы входа:</strong> {user.authMethods.map((method) => ({ email: 'Почта и пароль', google: 'Google', yandex: 'Яндекс' })[method]).join(', ') || 'Не указаны'}</p>
         <div className="form-grid two-col"><div><label htmlFor="admin-first">Имя</label><input id="admin-first" name="firstName" defaultValue={user.firstName || ''} maxLength={100} /></div><div><label htmlFor="admin-last">Фамилия</label><input id="admin-last" name="lastName" defaultValue={user.lastName || ''} maxLength={100} /></div></div>
         <div className="form-grid two-col"><div><label htmlFor="admin-gender">Пол</label><select id="admin-gender" name="gender" defaultValue={user.gender || 'unspecified'}><option value="male">Мужской</option><option value="female">Женский</option><option value="unspecified">Не указан</option></select></div><div><label htmlFor="admin-birth">Дата рождения</label><input id="admin-birth" name="birthDate" type="date" defaultValue={user.birthDate || ''} /></div></div>
         <button className="button button-primary" type="submit" disabled={busy}>{busy ? 'Сохраняем…' : 'Сохранить профиль'}</button>
@@ -133,7 +141,7 @@ function UserPage({ id, csrfToken, currentUserId, onNavigate }: { id: string; cs
         <h2>Роль</h2><p>Текущая роль: <strong>{user.role === 'admin' ? 'Администратор' : 'Пользователь'}</strong></p>
         {user.role === 'user' ? <button className="button button-outline" type="button" disabled={busy} onClick={() => updateRole('admin')}>Назначить администратором</button> : <button className="button button-outline" type="button" disabled={busy || !canDemote} onClick={() => updateRole('user')}>{currentUserId === user.id ? 'Нельзя снять собственную роль' : details.adminCount <= 1 ? 'Нельзя снять роль последнего администратора' : 'Снять роль администратора'}</button>}
         <div className="admin-divider" />
-        <h2>Сброс пароля</h2><p className="field-hint">Будет создана одноразовая ссылка на 15 минут. Передайте её пользователю по защищённому каналу.</p>
+        <h2>Сброс пароля</h2><p className="field-hint">Будет создана одноразовая ссылка без срока действия. Передайте её пользователю по защищённому каналу.</p>
         <button className="button button-outline" type="button" disabled={busy} onClick={createResetLink}>Создать ссылку сброса</button>
         {resetLink && <div className="form-stack"><label htmlFor="reset-link">Одноразовая ссылка</label><input id="reset-link" value={resetLink} readOnly onFocus={(event) => event.currentTarget.select()} /><button className="button button-outline" type="button" onClick={copyLink}>Скопировать ссылку</button></div>}
       </form>
@@ -141,7 +149,7 @@ function UserPage({ id, csrfToken, currentUserId, onNavigate }: { id: string; cs
         {games.length === 0 ? <p className="field-hint">Пользователь ещё не участвует в играх.</p> : games.map(({ game, wishlist, recipient }) => <article className="admin-game-detail" key={game.id}>
           <h3><AdminLink to={`/admin/games/${game.id}`} onNavigate={onNavigate}>{game.name}</AdminLink></h3><span className="badge">{game.state === 'drawn' ? 'Жеребьёвка проведена' : 'Подготовка'}</span>
           <h4>Вишлист</h4><p><strong>Хочет:</strong> {wishlist.wants || 'Не указано'}</p><p><strong>Не хочет:</strong> {wishlist.avoids || 'Не указано'}</p>
-          <p><strong>Получатель:</strong> {recipient ? `${recipient.firstName} ${recipient.lastName}` : 'Ещё не назначен'}</p>
+          {recipient ? <RecipientReveal gameId={game.id} name={`${recipient.firstName} ${recipient.lastName}`} /> : <p><strong>Получатель:</strong> Ещё не назначен</p>}
         </article>)}
       </div>
     </div>
