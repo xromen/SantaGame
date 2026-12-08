@@ -167,16 +167,17 @@ jobs:
           test -s "$env_file" || { echo 'Production environment file is missing or empty.' >&2; exit 1; }
           grep -q '^POSTGRES_PASSWORD=.' "$env_file" || { echo 'POSTGRES_PASSWORD must be set in the production environment file.' >&2; exit 1; }
           grep -q '^DATABASE_URL=.' "$env_file" || { echo 'DATABASE_URL must be set in the production environment file.' >&2; exit 1; }
+          grep -Eq '^PUBLIC_ORIGIN=https://[^/]+$' "$env_file" || { echo 'PUBLIC_ORIGIN must be an HTTPS origin in the production environment file.' >&2; exit 1; }
           if grep -Fxq 'POSTGRES_PASSWORD=santa-local-only' "$env_file" || grep -Fxq 'DATABASE_URL=postgres://santa:santa-local-only@db:5432/santa?sslmode=disable' "$env_file"; then
             echo 'Production environment file contains local-only database credentials.' >&2
             exit 1
           fi
 
       - name: Validate production configuration
-        run: docker compose --project-name santagame --env-file .env -f compose.yaml -f compose.production.yaml config --quiet
+        run: docker compose --project-name santagame --env-file .env -f compose.yaml config --quiet
 
       - name: Build and deploy
-        run: docker compose --project-name santagame --env-file .env -f compose.yaml -f compose.production.yaml up --detach --build --remove-orphans --wait
+        run: docker compose --project-name santagame --env-file .env -f compose.yaml up --detach --build --remove-orphans --wait
 
       - name: Remove temporary production environment copy
         if: always()

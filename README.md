@@ -11,7 +11,7 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 docker compose up --build
 ```
 
-В bash используйте `test -f .env || cp .env.example .env`, затем `docker compose up --build`. Если `.env` уже существует, сохраните его текущие настройки. Откройте [http://localhost:3000](http://localhost:3000). Для локального запуска настройка почтового сервиса не требуется.
+В bash используйте `test -f .env || cp .env.example .env`, затем `docker compose up --build`. Если `.env` уже существует, сохраните его текущие настройки. Откройте [http://localhost:8080](http://localhost:8080). Для локального запуска настройка почтового сервиса не требуется.
 
 ## Возможности
 
@@ -37,9 +37,9 @@ docker compose up --build
 
 ## Автоматический деплой
 
-Workflow GitHub Actions проверяет Go и React, запускает тесты и после их успеха обновляет приложение на self-hosted runner при push в `main`. В корне checkout на runner должен находиться локальный `.env` с `PUBLIC_HOSTNAME`, `POSTGRES_PASSWORD` и согласованным с ним `DATABASE_URL`; локальные значения базы блокируют деплой. Файл игнорируется Git. Перед checkout workflow временно сохраняет его, затем восстанавливает в корень проекта, проверяет и передаёт Compose.
+Workflow GitHub Actions проверяет Go и React, запускает тесты и после их успеха обновляет приложение на self-hosted runner при push в `main`. В корне checkout на runner должен находиться локальный `.env` с `PUBLIC_ORIGIN=https://ваш-домен`, `POSTGRES_PASSWORD` и согласованным с ним `DATABASE_URL`; локальные значения базы блокируют деплой. Файл игнорируется Git. Перед checkout workflow временно сохраняет его, затем восстанавливает в корень проекта, проверяет и передаёт Compose.
 
-Деплой использует Compose project `santagame` и сохраняет существующие volumes PostgreSQL, загрузок и Caddy. Workflow пересобирает и обновляет контейнеры без удаления volumes.
+Деплой использует Compose project `santagame` и сохраняет volumes PostgreSQL и загрузок. Workflow пересобирает и обновляет контейнеры без удаления volumes. Frontend доступен Nginx на сервере через `127.0.0.1:8080`; настройка домена, Nginx и сертификатов приведена в [инструкции по развёртыванию](../DEPLOYMENT.md).
 
 ## Ограничения
 
